@@ -49,6 +49,36 @@ func TestScopeAllow(t *testing.T) {
 	assert.NotNil(t, f(&Decision{Scope: ""}))
 }
 
+func TestTypeAllow(t *testing.T) {
+	tests := []struct {
+		name    string
+		allowed []string
+		typ     string
+		pass    bool
+	}{
+		{"ban allowed", []string{"ban"}, "ban", true},
+		{"captcha not allowed", []string{"ban"}, "captcha", false},
+		{"throttle not allowed", []string{"ban"}, "throttle", false},
+		{"empty type not allowed", []string{"ban"}, "", false},
+		{"type compared case-insensitively", []string{"ban"}, "Ban", true},
+		{"allowed list compared case-insensitively", []string{"CAPTCHA"}, "captcha", true},
+		{"second of two allowed", []string{"ban", "captcha"}, "captcha", true},
+		{"custom type allowed", []string{"ban", "mfa"}, "mfa", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			reason := TypeAllow(tt.allowed...)(&Decision{Type: tt.typ})
+			if tt.pass {
+				assert.Nil(t, reason)
+				return
+			}
+			require.NotNil(t, reason)
+			assert.Equal(t, "decision_type", reason.Filter)
+			assert.Contains(t, reason.Detail, "type="+tt.typ)
+		})
+	}
+}
+
 func TestValueRequired(t *testing.T) {
 	f := ValueRequired()
 

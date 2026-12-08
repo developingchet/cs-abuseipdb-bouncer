@@ -58,9 +58,9 @@ flowchart TD
     lapi["CrowdSec LAPI"] -->|"GET /v1/decisions/stream<br/>every POLL_INTERVAL"| filters
 
     subgraph bouncer["cs-abuseipdb-bouncer"]
-        filters["Pre-queue filters (stateless, no I/O)<br/>1. action is add<br/>2. not an impossible-travel scenario<br/>3. origin is crowdsec or cscli<br/>4. scope is ip<br/>5. value is present<br/>6. value is one valid IP address<br/>7. not a private or reserved IP<br/>8. not in IP_WHITELIST (only when set)<br/>9. minimum ban duration"]
+        filters["Pre-queue filters (stateless, no I/O)<br/>1. action is add<br/>2. not an impossible-travel scenario<br/>3. origin is crowdsec or cscli<br/>4. scope is ip<br/>5. value is present<br/>6. value is one valid IP address<br/>7. not a private or reserved IP<br/>8. type in REPORT_DECISION_TYPES (only when set)<br/>9. not in IP_WHITELIST (only when set)<br/>10. minimum ban duration"]
         queue[("Job queue<br/>(default 256)")]
-        workers["Workers (default 4)<br/>10. cooldown check<br/>11. quota check<br/>in one bbolt transaction"]
+        workers["Workers (default 4)<br/>11. cooldown check<br/>12. quota check<br/>in one bbolt transaction"]
         db[("state.db<br/>(bbolt)")]
         janitor["Janitor (every 5m)<br/>prunes expired cooldowns<br/>and stale retry entries,<br/>refreshes the gauges"]
         retryw["Retry worker<br/>(every RETRY_CHECK_INTERVAL)"]
@@ -80,7 +80,7 @@ flowchart TD
     prom["Prometheus, health checks"] -.-> http
 ```
 
-New decisions stream continuously from the LAPI. Each decision passes through eight stateless pre-queue filters (nine when `IP_WHITELIST` is set), then is handed off to a concurrent worker pool. Workers perform the quota and cooldown checks atomically (single bbolt transaction each) before dispatching to the AbuseIPDB sink. State is persisted to a named Docker volume so daily counts and per-IP cooldowns survive container restarts.
+New decisions stream continuously from the LAPI. Each decision passes through eight stateless pre-queue filters (one more each when `REPORT_DECISION_TYPES` or `IP_WHITELIST` is set), then is handed off to a concurrent worker pool. Workers perform the quota and cooldown checks atomically (single bbolt transaction each) before dispatching to the AbuseIPDB sink. State is persisted to a named Docker volume so daily counts and per-IP cooldowns survive container restarts.
 
 In parallel, a background usage-metrics worker aggregates successful AbuseIPDB submissions and pushes telemetry to `POST /v1/usage-metrics` every `30m` by default (`USAGE_METRICS_INTERVAL`, minimum `10m`).
 
@@ -175,6 +175,7 @@ Optional (all have defaults):
 ABUSEIPDB_DAILY_LIMIT=1000    # Free=1000, Webmaster=3000, Premium=50000
 ABUSEIPDB_PRECHECK=false      # Pre-check /check endpoint before reporting
 ABUSEIPDB_MIN_DURATION=0      # Skip shorter decisions (seconds, or a duration such as 5m)
+REPORT_DECISION_TYPES=        # Decision types to report, e.g. ban or ban,captcha (empty or * = all)
 COOLDOWN_DURATION=15m         # Per-IP cooldown window
 POLL_INTERVAL=10s             # LAPI polling frequency (min 2s; the bundled docker-compose.yml sets 30s)
 LOG_LEVEL=info                # trace, debug, info, warn, error
@@ -221,6 +222,7 @@ These decisions are intentionally never reported:
 - **Private / reserved IP addresses** - RFC1918, loopback, link-local, CGNAT, benchmarking, multicast and the other reserved ranges listed in [Private IP Exclusion](docs/DESIGN.md#private-ip-exclusion) — IPv4-mapped IPv6 (`::ffff:10.0.0.1`) is checked as IPv4
 - **Non-IP scopes** - Ranges, ASNs, country-level decisions (AbuseIPDB only accepts single IPs)
 - **Malformed IP values** - Anything other than a bare address or a `/32` / `/128` prefix, including wider networks and zoned IPv6 addresses (skip reason `invalid_ip`)
+- **Unselected decision types** - Types not listed in `REPORT_DECISION_TYPES`, when it is set; for example captcha and throttle decisions with `REPORT_DECISION_TYPES=ban` (skip reason `decision_type`)
 - **Whitelisted IPs** - Addresses matching `IP_WHITELIST`, when it is set (skip reason `whitelist`)
 - **Short decisions** - Bans shorter than `ABUSEIPDB_MIN_DURATION`, when it is set (skip reason `min_duration`)
 - **AbuseIPDB-whitelisted IPs** - With `ABUSEIPDB_PRECHECK` on, addresses AbuseIPDB lists as whitelisted (skip reason `abuseipdb_whitelisted`)
@@ -237,7 +239,7 @@ Each report is a `POST /api/v2/report`, authenticated with your API key in the `
 | `categories` | `22,18` | Mapped from the scenario (see [Scenario Mapping](#scenario-mapping)) |
 | `comment` | `CrowdSec detection \| scenario: ssh-bf` | The decision's scenario, without the author prefix up to the last `/` |
 
-Every decision type that passes the filters is reported, not only bans; captcha and throttle decisions are reported the same way.
+By default every decision type that passes the filters is reported, not only bans: captcha and throttle decisions are reported the same way. Set `REPORT_DECISION_TYPES=ban` to report bans only, or list the types to report (`ban,captcha`).
 
 Manual decisions from `cscli decisions add` are reported too, and their scenario is whatever the operator passed with `-R`/`--reason`. Without a reason, cscli records `manual '<type>' from '<machine login>'`, so the comment then contains the LAPI machine login: by default `localhost` in the official CrowdSec container (set by its `CUSTOM_HOSTNAME` variable), otherwise the name the machine was registered under or a generated ID that can embed the host's machine ID. Pass a neutral `--reason` on manual bans if that login should not be published.
 

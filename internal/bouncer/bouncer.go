@@ -123,14 +123,14 @@ func isLoopbackAddr(addr string) bool {
 }
 
 // buildPreQueueFilters constructs the stateless pre-queue filter pipeline
-// (filters 1–8). Quota and cooldown checks are omitted here because they are
-// handled atomically inside the worker pool.
+// (filters 1 to 10). Quota and cooldown checks are omitted here because they
+// are handled atomically inside the worker pool.
 //
 // Pipeline ordering rationale: stateless/cheap filters (action, scenario,
-// origin, scope, value, invalid_ip, private_ip, whitelist, min_duration) run
-// first so that the majority of decisions are rejected before any storage I/O
-// occurs. invalid_ip also canonicalises Value, so it precedes every filter and
-// stage that reads Value as an address.
+// origin, scope, value, invalid_ip, private_ip, decision_type, whitelist,
+// min_duration) run first so that the majority of decisions are rejected
+// before any storage I/O occurs. invalid_ip also canonicalises Value, so it
+// precedes every filter and stage that reads Value as an address.
 // Quota and cooldown are intentionally last in buildFilters because they
 // involve storage reads and must only be charged for decisions that have
 // already passed all stateless gates.
@@ -144,11 +144,23 @@ func buildPreQueueFilters(cfg *config.Config) []decision.Filter {
 		decision.IPValue(),
 		decision.PrivateIPReject(),
 	}
+	if len(cfg.ReportDecisionTypes) > 0 {
+		filters = append(filters, decision.TypeAllow(cfg.ReportDecisionTypes...))
+	}
 	if len(cfg.Whitelist) > 0 {
 		filters = append(filters, decision.WhitelistFilter(cfg.Whitelist))
 	}
 	filters = append(filters, decision.MinDurationFilter(cfg.MinDuration))
 	return filters
+}
+
+// decisionTypesLabel formats the reported decision types for the startup log;
+// "*" means every type is reported.
+func decisionTypesLabel(types []string) string {
+	if len(types) == 0 {
+		return "*"
+	}
+	return strings.Join(types, ",")
 }
 
 // buildFilters constructs the full ordered filter pipeline including quota and
@@ -226,6 +238,7 @@ func (b *Bouncer) Run(ctx context.Context) error {
 		Str("cooldown", b.cfg.CooldownDuration.String()).
 		Bool("precheck", b.cfg.Precheck).
 		Str("min_duration", b.cfg.MinDuration.String()).
+		Str("report_decision_types", decisionTypesLabel(b.cfg.ReportDecisionTypes)).
 		Str("log_level", b.cfg.LogLevel).
 		Int("workers", b.cfg.WorkerCount).
 		Msg("bouncer started")
@@ -317,6 +330,7 @@ func (b *Bouncer) handleStreamBatch(data *models.DecisionsStreamResponse) {
 			Scope:    ptrStr(d.Scope),
 			Value:    ptrStr(d.Value),
 			Duration: ptrStr(d.Duration),
+			Type:     ptrStr(d.Type),
 		}
 
 		metrics.DecisionsProcessed.Inc()
@@ -326,6 +340,7 @@ func (b *Bouncer) handleStreamBatch(data *models.DecisionsStreamResponse) {
 			Str("origin", dec.Origin).
 			Str("scenario", dec.Scenario).
 			Str("scope", dec.Scope).
+			Str("type", dec.Type).
 			Msg("decision received")
 
 		// Apply stateless pre-queue filters.

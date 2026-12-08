@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/knadh/koanf/parsers/yaml"
 	"github.com/knadh/koanf/providers/confmap"
@@ -29,6 +30,13 @@ type Config struct {
 	DailyLimit      int           `koanf:"abuseipdb_daily_limit"`
 	Precheck        bool          `koanf:"abuseipdb_precheck"`
 	MinDuration     time.Duration `koanf:"abuseipdb_min_duration"`
+
+	// Raw comma-separated decision types from REPORT_DECISION_TYPES; empty
+	// or "*" reports every type.
+	ReportDecisionTypesRaw string `koanf:"report_decision_types"`
+	// Parsed at startup from ReportDecisionTypesRaw: lowercase types, or nil
+	// to report every type. Not loaded by koanf.
+	ReportDecisionTypes []string
 
 	// Operational
 	LogLevel         string        `koanf:"log_level"`
@@ -291,6 +299,12 @@ func (c *Config) validate() error {
 		}
 	}
 
+	if types, err := parseDecisionTypes(c.ReportDecisionTypesRaw); err != nil {
+		errs = append(errs, fmt.Sprintf("REPORT_DECISION_TYPES: %v", err))
+	} else {
+		c.ReportDecisionTypes = types
+	}
+
 	if c.WhitelistCIDR != "" {
 		parsed, err := parseIPWhitelist(c.WhitelistCIDR)
 		if err != nil {
@@ -343,6 +357,40 @@ func parseIPWhitelist(raw string) ([]netip.Prefix, error) {
 		return nil, fmt.Errorf("invalid entries: %s", strings.Join(bad, ", "))
 	}
 	return prefixes, nil
+}
+
+// allDecisionTypes is the REPORT_DECISION_TYPES value that reports every
+// decision type.
+const allDecisionTypes = "*"
+
+// parseDecisionTypes parses a comma-separated list of decision types into
+// lowercase, deduplicated entries. An empty or whitespace-only value, or "*"
+// alone, returns nil, meaning every type is reported. Empty entries, entries
+// containing whitespace and "*" combined with other types are rejected.
+func parseDecisionTypes(raw string) ([]string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == allDecisionTypes {
+		return nil, nil
+	}
+	parts := strings.Split(trimmed, ",")
+	types := make([]string, 0, len(parts))
+	seen := make(map[string]bool, len(parts))
+	for _, p := range parts {
+		t := strings.ToLower(strings.TrimSpace(p))
+		switch {
+		case t == "":
+			return nil, fmt.Errorf("empty entry in %q; separate types with single commas, e.g. ban,captcha", raw)
+		case t == allDecisionTypes:
+			return nil, fmt.Errorf("%q reports every type and cannot be combined with other types", allDecisionTypes)
+		case strings.ContainsFunc(t, unicode.IsSpace):
+			return nil, fmt.Errorf("entry %q contains whitespace; separate types with commas, e.g. ban,captcha", t)
+		case seen[t]:
+			continue
+		}
+		seen[t] = true
+		types = append(types, t)
+	}
+	return types, nil
 }
 
 // parseMinDuration accepts a Go duration ("5m") or whole seconds ("300").

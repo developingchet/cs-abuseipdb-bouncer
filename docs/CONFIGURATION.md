@@ -134,6 +134,40 @@ Skip decisions shorter than this duration. The decision's `duration` field is pa
 
 Invalid or negative values are rejected at startup with a configuration error.
 
+#### REPORT_DECISION_TYPES
+
+**Type:** String (comma-separated decision types)
+**Default:** _(unset, reports every type)_
+
+The decision types to report. CrowdSec issues `ban` decisions by default;
+custom profiles and `cscli decisions add -t` can also issue `captcha`,
+`throttle` or any other type. Captcha and throttle are softer remediations,
+often chosen when a scenario is less certain, so reporting them publishes an
+abuse report for an address you did not decide to block and spends daily
+quota on it.
+
+| Value | Effect |
+|-------|--------|
+| _(unset)_, empty or `*` | Report every decision type |
+| `ban` | Report bans only |
+| `ban,captcha` | Report bans and captchas |
+
+Entries are trimmed and compared case-insensitively. Empty entries
+(`ban,,captcha`, a trailing comma), entries containing spaces (`ban captcha`)
+and `*` combined with other types are rejected at startup with a
+configuration error. Decisions of other types are dropped before the cooldown
+and quota checks and counted in the
+`cs_abuseipdb_decisions_skipped_total{filter="decision_type"}` Prometheus
+metric. The startup log line shows the active value as
+`report_decision_types`.
+
+```env
+REPORT_DECISION_TYPES=ban
+```
+
+In a `CONFIG_FILE`, set `report_decision_types` to the same comma-separated
+string (`report_decision_types: ban,captcha`), not a YAML list.
+
 #### IP_WHITELIST
 
 **Type:** String (comma-separated IPs / CIDRs)
