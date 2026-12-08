@@ -2,7 +2,7 @@
 
 ## Project
 
-A CrowdSec bouncer that reads new decisions from the CrowdSec LAPI stream and reports them to AbuseIPDB. Its filters (README "Filtered Decisions") do not check the decision type, so ban, captcha and other types are all reported. It is a single Go binary (`cmd/bouncer`), released as a distroless multi-arch Docker image and as binaries for linux/amd64, linux/arm64 and windows/amd64. The README's "How It Works" diagram shows the data flow, its "Repository Structure" table describes every directory, and `docs/DESIGN.md` explains the design decisions.
+A CrowdSec bouncer that reads new decisions from the CrowdSec LAPI stream and reports them to AbuseIPDB. Its filters are listed in the README's "Filtered Decisions"; by default they do not check the decision type, so ban, captcha and other types are all reported unless `REPORT_DECISION_TYPES` lists the types to report. It is a single Go binary (`cmd/bouncer`), released as a distroless multi-arch Docker image and as binaries for linux/amd64, linux/arm64 and windows/amd64. The README's "How It Works" diagram shows the data flow, its "Repository Structure" table describes every directory, and `docs/DESIGN.md` explains the design decisions.
 
 | Path | Contents |
 |---|---|

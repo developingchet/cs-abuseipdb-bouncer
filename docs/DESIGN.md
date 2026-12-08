@@ -129,7 +129,7 @@ Decisions pass through two ordered pipelines:
 
 ### Pre-Queue Pipeline (main event loop — stateless, no I/O)
 
-Eight filters (nine when `IP_WHITELIST` is set) run synchronously in the event loop before a decision is enqueued for the worker pool. Because these filters perform no I/O, they cannot block the loop.
+Eight filters (one more each when `REPORT_DECISION_TYPES` or `IP_WHITELIST` is set) run synchronously in the event loop before a decision is enqueued for the worker pool. Because these filters perform no I/O, they cannot block the loop.
 
 ```mermaid
 flowchart TD
@@ -140,9 +140,10 @@ flowchart TD
     f4 -->|pass| f5["5. ValueRequired()"]
     f5 -->|pass| f6["6. IPValue()<br/>canonicalises the value: unmaps ::ffff:a.b.c.d,<br/>drops /32 and /128"]
     f6 -->|pass| f7["7. PrivateIPReject()"]
-    f7 -->|pass| f8["8. WhitelistFilter(cfg)<br/>only when IP_WHITELIST is set"]
-    f8 -->|pass| f9["9. MinDurationFilter(cfg)"]
-    f9 -->|pass| q(["Enqueue to the worker pool<br/>non-blocking, dropped when full"])
+    f7 -->|pass| f8["8. TypeAllow(cfg)<br/>only when REPORT_DECISION_TYPES is set"]
+    f8 -->|pass| f9["9. WhitelistFilter(cfg)<br/>only when IP_WHITELIST is set"]
+    f9 -->|pass| f10["10. MinDurationFilter(cfg)"]
+    f10 -->|pass| q(["Enqueue to the worker pool<br/>non-blocking, dropped when full"])
     f1 -.->|"action is not add"| skip(("skipped"))
     f2 -.->|"account heuristic"| skip
     f3 -.->|"any other origin<br/>(CAPI, lists, cscli-import…)"| skip
@@ -150,11 +151,14 @@ flowchart TD
     f5 -.->|"empty value"| skip
     f6 -.->|"not exactly one IP"| skip
     f7 -.->|"private, loopback, CGNAT…"| skip
-    f8 -.->|"whitelisted"| skip
-    f9 -.->|"ban too short"| skip
+    f8 -.->|"type not listed"| skip
+    f9 -.->|"whitelisted"| skip
+    f10 -.->|"ban too short"| skip
 ```
 
 Deleted decisions in the stream are logged at debug level and never enter this pipeline, so the `action` filter is a defensive check.
+
+The decision type filter is off by default, so every type (`ban`, `captcha`, `throttle` and custom types) is reported; it is added only when `REPORT_DECISION_TYPES` lists types. It runs after the built-in checks, so a decision that is invalid or private for other reasons is still counted under that reason, and before the operator's address and duration filters.
 
 ### Worker-Side Checks (atomic bbolt transactions)
 

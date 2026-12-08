@@ -160,6 +160,7 @@ Look for `"message":"decision filtered (pre-queue)"` and `"decision filtered (co
 | `value` | Empty IP value | Indicates a malformed decision in CrowdSec |
 | `invalid_ip` | Value is not a single IP address (malformed, a network wider than /32 or /128, or a zoned IPv6 address) | Indicates a malformed decision in CrowdSec; nothing is reported and no quota is used |
 | `private_ip` | Private/reserved IP range | Expected -- private IPs are not reported |
+| `decision_type` | Decision type (`captcha`, `throttle`…) is not listed in `REPORT_DECISION_TYPES` | Expected -- add the type to `REPORT_DECISION_TYPES`, or unset it, to report it |
 | `whitelist` | IP is in `IP_WHITELIST` | Expected — trusted range you configured |
 | `abuseipdb_whitelisted` | AbuseIPDB's `/check` lists the IP as whitelisted (`ABUSEIPDB_PRECHECK=true`) | Expected — the report is not sent |
 | `min_duration` | Decision duration is below ABUSEIPDB_MIN_DURATION | Lower or disable ABUSEIPDB_MIN_DURATION |

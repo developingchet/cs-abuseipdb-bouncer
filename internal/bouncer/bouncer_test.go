@@ -20,6 +20,7 @@ import (
 	"github.com/developingchet/cs-abuseipdb-bouncer/internal/storage"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 )
 
 func init() {
@@ -497,6 +498,90 @@ func TestBuildPreQueueFilters_Whitelist(t *testing.T) {
 		reason := decision.Pipeline(filters, validDec("203.0.113.42"))
 		assert.Nil(t, reason)
 	})
+}
+
+func TestBuildPreQueueFilters_DecisionTypes(t *testing.T) {
+	dec := func(typ string) *decision.Decision {
+		return &decision.Decision{
+			Action:   "add",
+			Origin:   "crowdsec",
+			Scenario: "crowdsecurity/ssh-bf",
+			Scope:    "Ip",
+			Value:    "203.0.113.42",
+			Duration: "1h",
+			Type:     typ,
+		}
+	}
+	tests := []struct {
+		name       string
+		types      []string
+		typ        string
+		wantFilter string
+	}{
+		{"unset reports ban", nil, "ban", ""},
+		{"unset reports captcha", nil, "captcha", ""},
+		{"unset reports throttle", nil, "throttle", ""},
+		{"ban only reports ban", []string{"ban"}, "ban", ""},
+		{"ban only skips captcha", []string{"ban"}, "captcha", "decision_type"},
+		{"ban only skips throttle", []string{"ban"}, "throttle", "decision_type"},
+		{"ban and captcha reports captcha", []string{"ban", "captcha"}, "captcha", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			filters := buildPreQueueFilters(&config.Config{ReportDecisionTypes: tt.types})
+			reason := decision.Pipeline(filters, dec(tt.typ))
+			if tt.wantFilter == "" {
+				assert.Nil(t, reason)
+				return
+			}
+			require.NotNil(t, reason)
+			assert.Equal(t, tt.wantFilter, reason.Filter)
+		})
+	}
+}
+
+// TestHandleStreamBatch_DecisionTypeFilter checks that the stream decision's
+// type reaches the filter and that skipped types are counted under
+// filter="decision_type".
+func TestHandleStreamBatch_DecisionTypeFilter(t *testing.T) {
+	store := storage.NewMemStore(1000, time.Hour)
+	fs := &fakeSink{}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	cfg := &config.Config{ReportDecisionTypes: []string{"ban"}}
+	b := &Bouncer{
+		cfg:        cfg,
+		preFilters: buildPreQueueFilters(cfg),
+		store:      store,
+		pool:       newWorkerPool(ctx, 1, 16, store, []sink.Sink{fs}, nil, nil),
+	}
+
+	skipped := metrics.DecisionsSkipped.WithLabelValues("decision_type")
+	before := testutil.ToFloat64(skipped)
+
+	values := []string{"203.0.113.42", "203.0.113.43", "203.0.113.44"}
+	types := []string{"ban", "captcha", "throttle"}
+	batch := models.GetDecisionsResponse{}
+	for i := range values {
+		origin, scenario, scope, dur := "crowdsec", "crowdsecurity/ssh-bf", "Ip", "4h"
+		batch = append(batch, &models.Decision{
+			Value: &values[i], Origin: &origin, Scenario: &scenario, Scope: &scope, Duration: &dur, Type: &types[i],
+		})
+	}
+	b.handleStreamBatch(&models.DecisionsStreamResponse{New: batch})
+	b.pool.stop()
+
+	require.Len(t, fs.reports, 1)
+	assert.Equal(t, "203.0.113.42", fs.reports[0].IP)
+	assert.Equal(t, before+2, testutil.ToFloat64(skipped))
+	assert.Equal(t, 1, store.QuotaCount())
+}
+
+func TestDecisionTypesLabel(t *testing.T) {
+	assert.Equal(t, "*", decisionTypesLabel(nil))
+	assert.Equal(t, "ban", decisionTypesLabel([]string{"ban"}))
+	assert.Equal(t, "ban,captcha", decisionTypesLabel([]string{"ban", "captcha"}))
 }
 
 func TestPtrStr(t *testing.T) {

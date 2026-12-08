@@ -952,3 +952,104 @@ func TestEnvBool(t *testing.T) {
 		})
 	}
 }
+
+func TestParseDecisionTypes(t *testing.T) {
+	tests := []struct {
+		name    string
+		raw     string
+		want    []string
+		wantErr []string
+	}{
+		{name: "empty reports every type", raw: "", want: nil},
+		{name: "whitespace reports every type", raw: "   ", want: nil},
+		{name: "star reports every type", raw: "*", want: nil},
+		{name: "padded star reports every type", raw: " * ", want: nil},
+		{name: "single type", raw: "ban", want: []string{"ban"}},
+		{name: "list is trimmed and lowercased", raw: " Ban , CAPTCHA ", want: []string{"ban", "captcha"}},
+		{name: "duplicates collapse", raw: "ban,captcha,BAN", want: []string{"ban", "captcha"}},
+		{name: "custom type", raw: "ban,mfa", want: []string{"ban", "mfa"}},
+		{name: "empty entry", raw: "ban,,captcha", wantErr: []string{"empty entry", `"ban,,captcha"`}},
+		{name: "trailing comma", raw: "ban,", wantErr: []string{"empty entry"}},
+		{name: "leading comma", raw: ",ban", wantErr: []string{"empty entry"}},
+		{name: "only commas", raw: ",", wantErr: []string{"empty entry"}},
+		{name: "star combined with a type", raw: "*,ban", wantErr: []string{`"*"`, "cannot be combined"}},
+		{name: "space-separated types", raw: "ban captcha", wantErr: []string{`"ban captcha"`, "whitespace"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := parseDecisionTypes(tt.raw)
+			if len(tt.wantErr) > 0 {
+				require.Error(t, err)
+				for _, s := range tt.wantErr {
+					assert.Contains(t, err.Error(), s)
+				}
+				assert.Nil(t, got)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestLoad_ReportDecisionTypes(t *testing.T) {
+	t.Run("unset reports every type", func(t *testing.T) {
+		setEnv(t, validEnv())
+
+		cfg, err := Load()
+		require.NoError(t, err)
+		assert.Nil(t, cfg.ReportDecisionTypes)
+	})
+
+	t.Run("quoted list is parsed", func(t *testing.T) {
+		env := validEnv()
+		env["REPORT_DECISION_TYPES"] = `"ban, Captcha"`
+		setEnv(t, env)
+
+		cfg, err := Load()
+		require.NoError(t, err)
+		assert.Equal(t, []string{"ban", "captcha"}, cfg.ReportDecisionTypes)
+	})
+
+	t.Run("star reports every type", func(t *testing.T) {
+		env := validEnv()
+		env["REPORT_DECISION_TYPES"] = "*"
+		setEnv(t, env)
+
+		cfg, err := Load()
+		require.NoError(t, err)
+		assert.Nil(t, cfg.ReportDecisionTypes)
+	})
+
+	t.Run("empty entry is a startup error", func(t *testing.T) {
+		env := validEnv()
+		env["REPORT_DECISION_TYPES"] = "ban,,captcha"
+		setEnv(t, env)
+
+		_, err := Load()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "REPORT_DECISION_TYPES: empty entry")
+	})
+
+	t.Run("read from the config file", func(t *testing.T) {
+		cfgFile := filepath.Join(t.TempDir(), "bouncer.yaml")
+		require.NoError(t, os.WriteFile(cfgFile, []byte("report_decision_types: ban,captcha\n"), 0o600))
+		t.Setenv("CONFIG_FILE", cfgFile)
+		setEnv(t, validEnv())
+
+		cfg, err := Load()
+		require.NoError(t, err)
+		assert.Equal(t, []string{"ban", "captcha"}, cfg.ReportDecisionTypes)
+	})
+}
+
+func TestLoad_ReportDecisionTypesYAMLListRejected(t *testing.T) {
+	cfgFile := filepath.Join(t.TempDir(), "bouncer.yaml")
+	require.NoError(t, os.WriteFile(cfgFile, []byte("report_decision_types:\n  - ban\n  - captcha\n"), 0o600))
+	t.Setenv("CONFIG_FILE", cfgFile)
+	setEnv(t, validEnv())
+
+	_, err := Load()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "config: unmarshal")
+}

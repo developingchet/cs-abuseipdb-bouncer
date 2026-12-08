@@ -92,6 +92,21 @@ func ScopeAllow(allowed ...string) Filter {
 	}
 }
 
+// TypeAllow passes only decisions whose type (ban, captcha, throttle or a
+// custom type) is one of the listed types, compared case-insensitively.
+func TypeAllow(allowed ...string) Filter {
+	set := make(map[string]bool, len(allowed))
+	for _, a := range allowed {
+		set[strings.ToLower(a)] = true
+	}
+	return func(d *Decision) *SkipReason {
+		if !set[strings.ToLower(d.Type)] {
+			return &SkipReason{"decision_type", fmt.Sprintf("type=%s not in reported types", d.Type)}
+		}
+		return nil
+	}
+}
+
 // ValueRequired rejects decisions with an empty value field.
 func ValueRequired() Filter {
 	return func(d *Decision) *SkipReason {

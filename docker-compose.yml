@@ -33,6 +33,9 @@ services:
       # Comma-separated IPs/CIDRs that are never reported.
       - IP_WHITELIST=${IP_WHITELIST:-}
 
+      # Comma-separated decision types to report, e.g. "ban" (empty = all).
+      - REPORT_DECISION_TYPES=${REPORT_DECISION_TYPES:-}
+
       # Daily report quota (free=1000, webmaster=3000, premium=50000).
       - ABUSEIPDB_DAILY_LIMIT=${ABUSEIPDB_DAILY_LIMIT:-1000}
 
