@@ -188,6 +188,12 @@ Impossible-travel scenarios detect account compromise by correlating authenticat
 
 Community blocklist (CAPI) IPs are already globally aggregated by CrowdSec. Re-reporting them to AbuseIPDB is redundant and wastes daily quota. Only locally-detected decisions (`crowdsec` origin from scenario matching) and manual decisions (`cscli` origin) are eligible.
 
+### Manual Decision Reasons
+
+For a `cscli` decision the scenario is the operator's `-R`/`--reason` text, and AbuseIPDB publishes it in the report comment. When no reason is given, cscli records `manual '<type>' from '<machine login>'`, and the login can identify the host. `decision.PublicScenario` replaces a `cscli` reason of exactly that form with `manual decision`; a reason the operator wrote is passed through unchanged.
+
+The rewrite runs in `handleStreamBatch`, when the LAPI decision becomes a `decision.Decision`, rather than in the AbuseIPDB sink: the origin is known only there. `sink.Report` and the `retry` bucket carry the scenario without the origin, so a rewrite in the sink could not tell a manual decision from a detection, and a rate-limited report would otherwise keep the login in `state.db` and publish it on retry. Retry entries queued by earlier versions have no origin either; the retry worker applies the same pattern to them regardless of origin, since no CrowdSec Hub scenario name has that form. Rewriting before the filters also means logs, the category mapping and the comment all see the same neutral text.
+
 ### Private IP Exclusion
 
 Private and reserved IP ranges are rejected by `internal/decision/ip.go` using `net/netip`, which is exact and immune to regex edge cases:

@@ -226,6 +226,93 @@ func TestHandleStreamBatch_MalformedValuesNeverReachWorkers(t *testing.T) {
 	}
 }
 
+// streamDecision builds a LAPI stream decision for an IP-scoped 4h decision.
+func streamDecision(value, origin, scenario string) *models.Decision {
+	scope, dur := "Ip", "4h"
+	return &models.Decision{
+		Value: &value, Origin: &origin, Scenario: &scenario, Scope: &scope, Duration: &dur,
+	}
+}
+
+func TestHandleStreamBatch_ReportedScenario(t *testing.T) {
+	tests := []struct {
+		name     string
+		origin   string
+		scenario string
+		want     string
+	}{
+		{"cscli default reason", "cscli", "manual 'ban' from 'web-01'", decision.ManualReason},
+		{"cscli default reason for captcha", "cscli", "manual 'captcha' from 'localhost'", decision.ManualReason},
+		{"cscli operator reason", "cscli", "manual ban", "manual ban"},
+		{"crowdsec scenario", "crowdsec", "crowdsecurity/ssh-bf", "crowdsecurity/ssh-bf"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			store := storage.NewMemStore(1000, time.Hour)
+			fs := &fakeSink{}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			cfg := &config.Config{}
+			b := &Bouncer{
+				cfg:        cfg,
+				preFilters: buildPreQueueFilters(cfg),
+				store:      store,
+				pool:       newWorkerPool(ctx, 1, 4, store, []sink.Sink{fs}, nil, nil),
+			}
+			batch := models.GetDecisionsResponse{streamDecision("203.0.113.42", tt.origin, tt.scenario)}
+			b.handleStreamBatch(&models.DecisionsStreamResponse{New: batch})
+			b.pool.stop()
+
+			require.Len(t, fs.reports, 1)
+			assert.Equal(t, tt.want, fs.reports[0].Scenario)
+		})
+	}
+}
+
+// TestHandleStreamBatch_RetryQueueHoldsNeutralReason checks that a manual
+// decision with cscli's default reason that is queued for retry is stored
+// with the neutral reason, since the retry queue does not keep the origin.
+func TestHandleStreamBatch_RetryQueueHoldsNeutralReason(t *testing.T) {
+	store := storage.NewMemStore(1000, time.Hour)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	cfg := &config.Config{}
+	rl := &rateLimitSink{retryAfter: 30 * time.Second}
+	b := &Bouncer{
+		cfg:        cfg,
+		preFilters: buildPreQueueFilters(cfg),
+		store:      store,
+		pool:       newWorkerPool(ctx, 1, 4, store, []sink.Sink{rl}, nil, nil),
+	}
+	batch := models.GetDecisionsResponse{streamDecision("203.0.113.42", "cscli", "manual 'ban' from 'web-01'")}
+	b.handleStreamBatch(&models.DecisionsStreamResponse{New: batch})
+	b.pool.stop()
+
+	entries, err := store.RetryDequeue(time.Now().Add(time.Hour), 10)
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	assert.Equal(t, decision.ManualReason, entries[0].Scenario)
+}
+
+func TestProcessDecision_ManualDefaultReasonReportedNeutral(t *testing.T) {
+	b, fs := newTestBouncer(t, 1000, time.Minute)
+
+	b.processDecision(
+		context.Background(),
+		strPtr("203.0.113.42"),
+		strPtr("cscli"),
+		strPtr("manual 'ban' from 'web-01'"),
+		strPtr("Ip"),
+		strPtr("4h"),
+		"add",
+	)
+
+	require.Len(t, fs.reports, 1)
+	assert.Equal(t, decision.ManualReason, fs.reports[0].Scenario)
+}
+
 func TestProcessDecision_FiltersImpossibleTravel(t *testing.T) {
 	b, fs := newTestBouncer(t, 1000, time.Minute)
 
