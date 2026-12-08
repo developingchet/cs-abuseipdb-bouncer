@@ -222,7 +222,7 @@ docker logs abuseipdb-bouncer
 Expected startup log:
 
 ```json
-{"level":"info","limit":1000,"used_today":0,"cooldown":"15m0s","precheck":false,"min_duration":"0s","log_level":"info","workers":4,"time":1739836200,"message":"bouncer started"}
+{"level":"info","limit":1000,"used_today":0,"cooldown":"15m0s","precheck":false,"min_duration":"0s","report_decision_types":"*","log_level":"info","workers":4,"time":1739836200,"message":"bouncer started"}
 ```
 
 **Verify the bouncer is pulling from LAPI:**

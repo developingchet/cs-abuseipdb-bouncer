@@ -445,6 +445,8 @@ CrowdSec scenario names are mapped to AbuseIPDB category IDs using ordered subst
 4. The first match wins
 5. If no pattern matches, category 15 (Hacking) is used as the fallback
 
+For a manual decision from `cscli decisions add`, the scenario is the reason given with `-R`/`--reason`, so the same patterns apply to it: a reason such as `ssh brute force` maps to SSH and Brute-Force. Without a reason, cscli records `manual '<type>' from '<machine login>'`; the bouncer replaces that with `manual decision`, which matches no pattern and is reported with category 15. See [Data Sent to AbuseIPDB](../README.md#data-sent-to-abuseipdb).
+
 ### Complete Mapping Table
 
 | Priority | Pattern(s) | Categories | Names |
