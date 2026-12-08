@@ -239,7 +239,7 @@ Each report is a `POST /api/v2/report`, authenticated with your API key in the `
 
 Every decision type that passes the filters is reported, not only bans; captcha and throttle decisions are reported the same way.
 
-Manual decisions from `cscli decisions add` are reported too, and their scenario is whatever the operator passed with `-R`/`--reason`. Without a reason, cscli records `manual '<type>' from '<machine login>'`, so the comment then contains the LAPI machine login: by default `localhost` in the official CrowdSec container (set by its `CUSTOM_HOSTNAME` variable), otherwise the name the machine was registered under or a generated ID that can embed the host's machine ID. Pass a neutral `--reason` on manual bans if that login should not be published.
+Manual decisions from `cscli decisions add` are reported too. Without `-R`/`--reason`, cscli records the reason `manual '<type>' from '<machine login>'`, where the login is the name the LAPI machine was registered under or a generated ID that can embed the host's machine ID. The bouncer never publishes that login: a `cscli` decision whose reason has this form is reported with the scenario `manual decision`, so the comment is `CrowdSec detection | scenario: manual decision` and the category is 15 (Hacking). A reason the operator passes with `-R`/`--reason` is published verbatim, after the same author-prefix stripping as scenarios (only the text after the last `/` is kept), so keep host names, user names and ticket references out of it.
 
 With `ABUSEIPDB_PRECHECK=true`, the IP address is also sent to `GET /api/v2/check` before the report.
 
@@ -364,6 +364,10 @@ Deployments that never set `POLL_INTERVAL` and run the binary directly (systemd,
 **Usage metrics report the host OS.** The `os` block sent to `POST /v1/usage-metrics` now carries the os-release `ID` and `VERSION_ID` (for example `debian` and `12` in the image), as CrowdSec's own components do, instead of the Go OS name and CPU architecture.
 
 Dashboards that assumed per-poll latencies (e.g. alerting on `cs_abuseipdb_last_lapi_pull_timestamp_seconds` staleness) are also unaffected: `/healthz` marks upstream stale after `max(5 × POLL_INTERVAL, 2m)`, which was already 2 minutes and does not change.
+
+### Upgrading to v2.6.0
+
+**Manual decisions no longer publish the machine login.** A `cscli` decision added without `-R`/`--reason` carries the reason `manual '<type>' from '<machine login>'`, which earlier versions put in the public report comment. It is now reported as `CrowdSec detection | scenario: manual decision` with category 15 (Hacking); before, the categories came from substrings of the type and login, so a login such as `ssh-gw` mapped to SSH. Retry entries queued by an earlier version are rewritten the same way when they are sent. Reasons passed with `-R`/`--reason` are still published verbatim. Reports already sent can be reviewed under the reporting account on AbuseIPDB.
 
 ## Migration from v1.x
 

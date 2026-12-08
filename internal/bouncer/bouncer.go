@@ -310,10 +310,13 @@ func (b *Bouncer) handleStreamBatch(data *models.DecisionsStreamResponse) {
 		if d == nil {
 			continue
 		}
+		// The scenario is made public-safe here, where the origin is still
+		// known: the report and the retry queue carry only the scenario.
+		origin := ptrStr(d.Origin)
 		dec := &decision.Decision{
 			Action:   "add",
-			Origin:   ptrStr(d.Origin),
-			Scenario: ptrStr(d.Scenario),
+			Origin:   origin,
+			Scenario: decision.PublicScenario(origin, ptrStr(d.Scenario)),
 			Scope:    ptrStr(d.Scope),
 			Value:    ptrStr(d.Value),
 			Duration: ptrStr(d.Duration),
@@ -399,7 +402,7 @@ func (b *Bouncer) processDecision(
 	d := &decision.Decision{
 		Action:   action,
 		Origin:   ptrStr(origin),
-		Scenario: ptrStr(scenario),
+		Scenario: decision.PublicScenario(ptrStr(origin), ptrStr(scenario)),
 		Scope:    ptrStr(scope),
 		Value:    ptrStr(value),
 		Duration: ptrStr(duration),
@@ -496,10 +499,13 @@ func (b *Bouncer) flushRetryQueue(ctx context.Context) {
 			log.Warn().Err(err).Str("ip", e.IP).Msg("retry worker: delete failed, skipping")
 			continue
 		}
+		// Retry entries do not record the origin, and an entry queued by an
+		// earlier version can still hold cscli's default reason, so it is
+		// scrubbed here whatever the origin was.
 		d := &decision.Decision{
 			Action:   "add",
 			Origin:   "crowdsec",
-			Scenario: e.Scenario,
+			Scenario: decision.ScrubDefaultReason(e.Scenario),
 			Scope:    "ip",
 			Value:    e.IP,
 		}

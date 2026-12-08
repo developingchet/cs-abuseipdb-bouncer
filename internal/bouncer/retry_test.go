@@ -77,17 +77,17 @@ func TestFlushRetryQueue_IgnoresFuture(t *testing.T) {
 }
 
 func TestFlushRetryQueue_BufferFull_Metrics(t *testing.T) {
-	// Use buffer=0 so submit always drops and we can observe the skip path.
 	store := storage.NewMemStore(1000, time.Minute)
 	cs := &countingSink{}
 
 	cfg := &config.Config{RetryCheckInterval: 30 * time.Second}
 	b := &Bouncer{cfg: cfg, store: store, sinks: []sink.Sink{cs}}
 
-	// Build a pool with zero-length buffer so every submit fails.
+	// A pool with no workers and a single-slot buffer: once the slot is
+	// taken nothing drains it, so the retry submit is always refused.
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	b.pool = newWorkerPool(ctx, 1, 1, store, []sink.Sink{cs}, nil, nil)
+	b.pool = newWorkerPool(ctx, 0, 1, store, []sink.Sink{cs}, nil, nil)
 
 	past := time.Now().Add(-time.Second)
 	if err := store.RetryEnqueue("203.0.113.42", "crowdsecurity/ssh-bf", past, 1); err != nil {
@@ -264,5 +264,28 @@ func TestFlushRetryQueue_DeleteError(t *testing.T) {
 
 	if got := cs.count(); got != 0 {
 		t.Errorf("expected 0 reports when RetryDelete fails, got %d", got)
+	}
+}
+
+// TestFlushRetryQueue_ScrubsDefaultReason covers retry entries that still
+// hold cscli's default reason, as queued by versions that did not rewrite it.
+func TestFlushRetryQueue_ScrubsDefaultReason(t *testing.T) {
+	store := storage.NewMemStore(1000, time.Minute)
+	fs := &fakeSink{}
+	b := buildTestBouncer(store, []sink.Sink{fs})
+
+	past := time.Now().Add(-time.Second)
+	if err := store.RetryEnqueue("203.0.113.42", "manual 'ban' from 'web-01'", past, 1); err != nil {
+		t.Fatalf("RetryEnqueue: %v", err)
+	}
+
+	b.flushRetryQueue(context.Background())
+	b.pool.stop()
+
+	if len(fs.reports) != 1 {
+		t.Fatalf("expected 1 report, got %d", len(fs.reports))
+	}
+	if got := fs.reports[0].Scenario; got != decision.ManualReason {
+		t.Errorf("reported scenario = %q, want %q", got, decision.ManualReason)
 	}
 }
