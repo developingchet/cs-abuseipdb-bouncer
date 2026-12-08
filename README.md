@@ -120,7 +120,7 @@ docker exec crowdsec cscli bouncers list
 Expected startup log (JSON format):
 
 ```json
-{"level":"info","limit":1000,"used_today":0,"cooldown":"15m0s","precheck":false,"min_duration":"0s","log_level":"info","workers":4,"message":"bouncer started"}
+{"level":"info","limit":1000,"used_today":0,"cooldown":"15m0s","precheck":false,"min_duration":"0s","report_decision_types":"*","log_level":"info","workers":4,"message":"bouncer started"}
 ```
 
 ## Documentation
@@ -359,17 +359,19 @@ go test -race ./... -count=1 -timeout=120s
 
 Deployments that never set `POLL_INTERVAL` and run the binary directly (systemd, Windows, bare Docker without the bundled compose file) move from 2-second to 10-second polling. The bundled `docker-compose.yml` is unaffected — it sets `POLL_INTERVAL=30s` when the variable is unset. To keep the previous behaviour, set `POLL_INTERVAL=2s` explicitly.
 
+Dashboards that assumed per-poll latencies (e.g. alerting on `cs_abuseipdb_last_lapi_pull_timestamp_seconds` staleness) are also unaffected: `/healthz` marks upstream stale after `max(5 × POLL_INTERVAL, 2m)`, which was already 2 minutes and does not change.
+
 ### Upgrading to v2.5.5
 
 **Precheck skips are no longer counted as reports.** With `ABUSEIPDB_PRECHECK=true`, an IP that AbuseIPDB lists as whitelisted is now counted under `filter="abuseipdb_whitelisted"` in `cs_abuseipdb_decisions_skipped_total` and logged as `skipped: whitelisted by AbuseIPDB`. Earlier versions logged it as `reported`, incremented `cs_abuseipdb_reports_sent_total`, updated the last-success timestamp and included it in the usage metrics sent to the LAPI. The skip also returns the daily quota unit the worker charged when it admitted the decision; the IP keeps its cooldown. Dashboards that enumerate `filter` label values should include the new one.
 
 **Usage metrics report the host OS.** The `os` block sent to `POST /v1/usage-metrics` now carries the os-release `ID` and `VERSION_ID` (for example `debian` and `12` in the image), as CrowdSec's own components do, instead of the Go OS name and CPU architecture.
 
-Dashboards that assumed per-poll latencies (e.g. alerting on `cs_abuseipdb_last_lapi_pull_timestamp_seconds` staleness) are also unaffected: `/healthz` marks upstream stale after `max(5 × POLL_INTERVAL, 2m)`, which was already 2 minutes and does not change.
-
 ### Upgrading to v2.6.0
 
 **Manual decisions no longer publish the machine login.** A `cscli` decision added without `-R`/`--reason` carries the reason `manual '<type>' from '<machine login>'`, which earlier versions put in the public report comment. It is now reported as `CrowdSec detection | scenario: manual decision` with category 15 (Hacking); before, the categories came from substrings of the type and login, so a login such as `ssh-gw` mapped to SSH. Retry entries queued by an earlier version are rewritten the same way when they are sent. Reasons passed with `-R`/`--reason` are still published verbatim. Reports already sent can be reviewed under the reporting account on AbuseIPDB.
+
+**New `REPORT_DECISION_TYPES` setting.** Every decision type is still reported by default, so upgrading changes nothing until the setting is used. Set `REPORT_DECISION_TYPES=ban` to report bans only, or list the types to report (`ban,captcha`); decisions of other types are dropped before the cooldown and quota checks and counted under `filter="decision_type"` in `cs_abuseipdb_decisions_skipped_total`. Empty entries, entries containing spaces and `*` combined with other types stop the bouncer at startup with a configuration error. The startup log line gains a `report_decision_types` field (`*` when every type is reported), and the debug-level `decision received` line now includes the decision `type`. The bundled `docker-compose.yml` passes each variable explicitly and now includes this one; a Compose file derived from an older copy needs the `REPORT_DECISION_TYPES=${REPORT_DECISION_TYPES:-}` line added before the setting takes effect.
 
 ## Migration from v1.x
 

@@ -95,6 +95,12 @@ Get your LAPI key: `docker exec crowdsec cscli bouncers add abuseipdb-bouncer`
 
 ---
 
+## Data Sent to AbuseIPDB
+
+Each report carries only the IP address, its categories and the comment `CrowdSec detection | scenario: <scenario>`; AbuseIPDB shows it publicly on the address's page. Every decision type is reported unless `REPORT_DECISION_TYPES` lists the types to report. For a manual `cscli decisions add`, the scenario is the `-R`/`--reason` text, so keep host names and user names out of it; without a reason, cscli's default `manual '<type>' from '<machine login>'` is reported as `manual decision`, so the machine login is never published. Details: [Data Sent to AbuseIPDB](https://github.com/developingchet/cs-abuseipdb-bouncer#data-sent-to-abuseipdb).
+
+---
+
 ## Observability
 
 ### Endpoints
