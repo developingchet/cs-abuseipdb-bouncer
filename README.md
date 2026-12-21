@@ -339,7 +339,7 @@ The binary compiles to approximately 13MB. Docker is required (Go does not need 
 docker compose build
 ```
 
-To run tests directly (requires Go 1.27.4+; `-race` also needs a C compiler / CGO):
+To run tests directly (requires Go 1.27.5+; `-race` also needs a C compiler / CGO):
 
 ```bash
 go test -race ./... -count=1 -timeout=120s

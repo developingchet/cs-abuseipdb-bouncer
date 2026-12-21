@@ -19,7 +19,7 @@ A CrowdSec bouncer that reads new decisions from the CrowdSec LAPI stream and re
 
 ## Setup and checks
 
-Go 1.27.4 or later (the version in `go.mod`). The tests mock CrowdSec and AbuseIPDB and need no network access.
+Go 1.27.5 or later (the version in `go.mod`). The tests mock CrowdSec and AbuseIPDB and need no network access.
 
 ```bash
 go mod download
@@ -28,7 +28,7 @@ go test ./... -count=1                     # unit tests
 go test -race ./... -count=1 -timeout=120s # CI's test command; -race needs CGO and a C compiler
 bash scripts/test-coverage.sh              # CI gate: every package at 100% statement coverage
 go vet ./...
-golangci-lint run ./...                    # golangci-lint v2 (CI pins it in ci.yml), built with Go 1.27.4 or later
+golangci-lint run ./...                    # golangci-lint v2 (CI pins it in ci.yml), built with Go 1.27.5 or later
 go mod verify
 go run -modfile=.github/tools/go.mod golang.org/x/vuln/cmd/govulncheck ./...
 bash scripts/validate-seccomp.sh ./security/seccomp-bouncer.json  # needs jq

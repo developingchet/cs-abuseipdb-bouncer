@@ -175,7 +175,7 @@ Expected output:
 
 ```text
 [+] Building X.Xs (8/8) FINISHED
- => [builder 1/8] FROM docker.io/library/golang:1.27.4-alpine@sha256:...
+ => [builder 1/8] FROM docker.io/library/golang:1.27.5-alpine@sha256:...
  => [builder 4/5] RUN go mod download
  => [builder 5/5] RUN CGO_ENABLED=0 ... go build -o /bouncer ./cmd/bouncer/
  => [stage-1 1/4] FROM gcr.io/distroless/static-debian12:nonroot

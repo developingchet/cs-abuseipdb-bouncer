@@ -68,7 +68,7 @@ Small documentation fixes can be submitted directly as pull requests. For larger
 
 ### Prerequisites
 
-- Go 1.27.4 or higher, the version in `go.mod` (`go version`)
+- Go 1.27.5 or higher, the version in `go.mod` (`go version`)
 - Docker 20.10+ and Docker Compose v2+
 - Git
 
@@ -205,7 +205,7 @@ When adding new scenario mappings to `internal/sink/abuseipdb/mapper.go`:
 ### Docker and Compose Standards
 
 **Dockerfile**
-- Builder stage: `golang:1.27.4-alpine`, pinned by digest (Dependabot bumps it)
+- Builder stage: `golang:1.27.5-alpine`, pinned by digest (Dependabot bumps it)
 - Runtime stage: `gcr.io/distroless/static-debian12:nonroot`
 - Build flags: `CGO_ENABLED=0 -ldflags="-s -w" -trimpath`
 - Do not add runtime dependencies (curl, wget, jq, etc.)
