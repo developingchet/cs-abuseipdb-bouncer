@@ -77,6 +77,11 @@ services:
       # Set to true only if your CrowdSec LAPI uses a self-signed certificate.
       - TLS_SKIP_VERIFY=${TLS_SKIP_VERIFY:-false}
 
+      # Proxy for the AbuseIPDB requests, if the host has no direct internet
+      # access. List an http:// LAPI in NO_PROXY if HTTP_PROXY is set as well.
+      # - HTTPS_PROXY=${HTTPS_PROXY:-}
+      # - NO_PROXY=${NO_PROXY:-}
+
       # Persistent state directory (bbolt database).
       - DATA_DIR=/data
 

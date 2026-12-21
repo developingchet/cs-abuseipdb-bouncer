@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -48,6 +49,14 @@ func TestNewClient_Defaults(t *testing.T) {
 	assert.Equal(t, defaultInitialBackoff, c.initialBackoff)
 	require.NotNil(t, c.httpClient)
 	require.NotNil(t, c.httpClient.Transport)
+}
+
+func TestNewClient_UsesProxyFromEnvironment(t *testing.T) {
+	c := NewClient(ClientConfig{APIKey: "test-key"})
+	transport, ok := c.httpClient.Transport.(*http.Transport)
+	require.True(t, ok)
+	require.NotNil(t, transport.Proxy)
+	assert.Equal(t, reflect.ValueOf(http.ProxyFromEnvironment).Pointer(), reflect.ValueOf(transport.Proxy).Pointer())
 }
 
 func TestClient_NameAndClose(t *testing.T) {

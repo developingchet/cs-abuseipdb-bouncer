@@ -193,6 +193,10 @@ WORKER_BUFFER=256             # In-memory job queue size (1–10000)
 JANITOR_INTERVAL=5m           # How often to prune state.db and update DB size metric (min 30s)
 RETRY_CHECK_INTERVAL=30s      # How often to resend queued (failed / rate-limited) decisions (min 10s)
 LAPI_TIMEOUT=10s              # HTTP timeout for LAPI requests (min 200ms)
+
+# Outbound proxy
+HTTPS_PROXY=                  # Proxy URL for the AbuseIPDB requests (empty = direct)
+NO_PROXY=                     # Hosts to reach without a proxy
 ```
 
 See [CONFIGURATION.md](docs/CONFIGURATION.md) for complete details.

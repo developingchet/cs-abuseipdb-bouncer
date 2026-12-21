@@ -47,6 +47,44 @@ func TestReport_ContextDeadline_IncrementsTimeoutMetric(t *testing.T) {
 		"api_errors{type=timeout} must be incremented by exactly 1")
 }
 
+// TestReport_SlowResponse_CountsAsTimeout checks that a request that outlasts
+// reportTimeout counts as "timeout" rather than "network", and is retried.
+func TestReport_SlowResponse_CountsAsTimeout(t *testing.T) {
+	orig := reportTimeout
+	reportTimeout = 20 * time.Millisecond
+	t.Cleanup(func() { reportTimeout = orig })
+	timeouts := testutil.ToFloat64(metrics.APIErrors.WithLabelValues("timeout"))
+	network := testutil.ToFloat64(metrics.APIErrors.WithLabelValues("network"))
+
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
+	defer srv.Close()
+	defer close(release)
+
+	c := buildFastClient(srv.URL, srv.URL)
+	err := c.Report(context.Background(), &sink.Report{IP: "203.0.113.42", Scenario: "crowdsecurity/ssh-bf"})
+
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.Equal(t, float64(3), testutil.ToFloat64(metrics.APIErrors.WithLabelValues("timeout"))-timeouts)
+	assert.Equal(t, network, testutil.ToFloat64(metrics.APIErrors.WithLabelValues("network")))
+}
+
+// TestReport_Shutdown_CountsNoAPIError checks that a request cut off by a
+// cancelled context is not blamed on AbuseIPDB.
+func TestReport_Shutdown_CountsNoAPIError(t *testing.T) {
+	timeouts := testutil.ToFloat64(metrics.APIErrors.WithLabelValues("timeout"))
+	network := testutil.ToFloat64(metrics.APIErrors.WithLabelValues("network"))
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	c := buildFastClient("http://127.0.0.1:1", "http://127.0.0.1:1")
+	err := c.Report(ctx, &sink.Report{IP: "203.0.113.42", Scenario: "crowdsecurity/ssh-bf"})
+
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, timeouts, testutil.ToFloat64(metrics.APIErrors.WithLabelValues("timeout")))
+	assert.Equal(t, network, testutil.ToFloat64(metrics.APIErrors.WithLabelValues("network")))
+}
+
 // TestReport_RateLimit429_IncrementsMetricAndExtractsRetryAfter verifies that a
 // 429 response (a) increments the rate_limit metric and (b) extracts the Retry-After
 // seconds from the JSON body.

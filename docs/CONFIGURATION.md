@@ -11,6 +11,7 @@ Complete reference for all configuration options in the CrowdSec AbuseIPDB Bounc
     - [Usage Metrics Telemetry](#usage-metrics-telemetry)
   - [Optional — Networking & Logging](#optional--networking--logging)
     - [LAPI_TIMEOUT](#lapi_timeout)
+    - [HTTPS_PROXY and NO_PROXY](#https_proxy-and-no_proxy)
   - [Optional — Concurrency](#optional--concurrency)
     - [RETRY_CHECK_INTERVAL](#retry_check_interval)
 - [Scenario Category Mapping](#scenario-category-mapping)
@@ -374,6 +375,15 @@ Do not enable this in production unless your LAPI is on a trusted private networ
 HTTP client timeout for all LAPI requests (both the decision stream poll and the usage-metrics push). Values below 200 ms are rejected at startup.
 
 The default of 10 s is appropriate for all deployments. Increase this value only if your LAPI is on a high-latency remote connection.
+
+#### HTTPS_PROXY and NO_PROXY
+
+**Type:** String (URL) and string (comma-separated hosts, domains and CIDRs)
+**Default:** _(unset, direct connection)_
+
+On a host that reaches the internet only through a proxy, set `HTTPS_PROXY` (for example `http://proxy.example.com:3128`) to send the AbuseIPDB requests through it. AbuseIPDB is always contacted over HTTPS, so `HTTP_PROXY` does not affect the reports. `HTTPS_PROXY` does not affect the LAPI connection. Go also applies `HTTP_PROXY` to a plain `http://` LAPI; if that variable is set, list the LAPI host in `NO_PROXY`.
+
+These are the standard proxy variables, read from the environment only, not from `CONFIG_FILE`. The bundled `docker-compose.yml` has them as commented lines; uncomment them to pass the values on.
 
 ---
 

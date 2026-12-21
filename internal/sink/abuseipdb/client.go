@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -30,7 +31,6 @@ var respBufPool = sync.Pool{
 const (
 	defaultReportURL      = "https://api.abuseipdb.com/api/v2/report"
 	defaultCheckURL       = "https://api.abuseipdb.com/api/v2/check"
-	reportTimeout         = 15 * time.Second
 	checkTimeout          = 10 * time.Second
 	defaultMaxRetries     = 3
 	defaultInitialBackoff = 5 * time.Second
@@ -38,6 +38,9 @@ const (
 	defaultRetryAfterSecs = 60
 	maxRetryAfter         = 24 * time.Hour
 )
+
+// reportTimeout bounds a single /report request.
+var reportTimeout = 15 * time.Second
 
 // ClientConfig holds configuration for the AbuseIPDB client.
 type ClientConfig struct {
@@ -90,6 +93,7 @@ func NewClient(cfg ClientConfig) *Client {
 	}
 
 	transport := &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
 		TLSClientConfig: &tls.Config{
 			MinVersion: tls.VersionTLS12,
 		},
@@ -150,12 +154,15 @@ func (c *Client) reportWithRetry(ctx context.Context, ip, categories, comment st
 	for attempt := 1; attempt <= c.maxRetries; attempt++ {
 		code, header, body, err := c.doReport(ctx, ip, categories, comment)
 		if err != nil {
-			// Distinguish context deadline exceeded from other network errors.
-			if ctx.Err() != nil {
+			// A cancelled parent context is a shutdown, not an API error.
+			if errors.Is(err, context.DeadlineExceeded) {
 				metrics.APIErrors.WithLabelValues("timeout").Inc()
+			} else if ctx.Err() == nil {
+				metrics.APIErrors.WithLabelValues("network").Inc()
+			}
+			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			metrics.APIErrors.WithLabelValues("network").Inc()
 			if attempt < c.maxRetries {
 				log.Warn().
 					Int("attempt", attempt).

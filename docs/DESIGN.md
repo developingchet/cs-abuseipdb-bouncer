@@ -113,6 +113,7 @@ All outbound connections enforce TLS 1.2 as the minimum version:
 
 ```go
 transport := &http.Transport{
+    Proxy: http.ProxyFromEnvironment,
     TLSClientConfig: &tls.Config{
         MinVersion: tls.VersionTLS12,
     },

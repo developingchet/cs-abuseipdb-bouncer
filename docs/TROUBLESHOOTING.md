@@ -303,7 +303,7 @@ curl -s -o /dev/null -w "%{http_code}" https://api.abuseipdb.com
 
 Expected: `200` or `403` (403 is normal for unauthenticated root requests).
 
-If the test fails, the issue is with the host's outbound network, firewall rules, or DNS resolution.
+If the test fails, the issue is with the host's outbound network, firewall rules, or DNS resolution. If the host reaches the internet only through a proxy, set [`HTTPS_PROXY`](CONFIGURATION.md#https_proxy-and-no_proxy) for the bouncer.
 
 ### Cannot reach CrowdSec LAPI
 
