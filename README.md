@@ -62,7 +62,7 @@ flowchart TD
         queue[("Job queue<br/>(default 256)")]
         workers["Workers (default 4)<br/>11. cooldown check<br/>12. quota check<br/>in one bbolt transaction"]
         db[("state.db<br/>(bbolt)")]
-        janitor["Janitor (every 5m)<br/>prunes expired cooldowns<br/>and stale retry entries,<br/>refreshes the gauges"]
+        janitor["Janitor (every 5m)<br/>prunes expired cooldowns,<br/>ended decisions and<br/>stale retry entries,<br/>refreshes the gauges"]
         retryw["Retry worker<br/>(every RETRY_CHECK_INTERVAL)"]
         telemetry["Usage-metrics worker"]
         http["HTTP :9090<br/>/metrics, /healthz, /readyz"]
@@ -80,7 +80,7 @@ flowchart TD
     prom["Prometheus, health checks"] -.-> http
 ```
 
-New decisions stream continuously from the LAPI. Each decision passes through eight stateless pre-queue filters (one more each when `REPORT_DECISION_TYPES` or `IP_WHITELIST` is set), then is handed off to a concurrent worker pool. Workers perform the quota and cooldown checks atomically (single bbolt transaction each) before dispatching to the AbuseIPDB sink. State is persisted to a named Docker volume so daily counts and per-IP cooldowns survive container restarts.
+New decisions stream continuously from the LAPI. Each decision passes through eight stateless pre-queue filters (one more each when `REPORT_DECISION_TYPES` or `IP_WHITELIST` is set), then is handed off to a concurrent worker pool. Workers perform the quota and cooldown checks atomically (single bbolt transaction each) before dispatching to the AbuseIPDB sink. State is persisted to a named Docker volume so daily counts, per-IP cooldowns and the record of handled decisions survive container restarts.
 
 In parallel, a background usage-metrics worker aggregates successful AbuseIPDB submissions and pushes telemetry to `POST /v1/usage-metrics` every `30m` by default (`USAGE_METRICS_INTERVAL`, minimum `10m`).
 
@@ -145,7 +145,7 @@ Expected startup log (JSON format):
 | `internal/sink/abuseipdb/` | AbuseIPDB HTTP client, category IDs and scenario-to-category mapping |
 | `internal/metrics/` | Prometheus metric definitions |
 | `internal/telemetry/` | LAPI `/usage-metrics` payload builder, processed counter and push worker |
-| `internal/storage/` | bbolt persistence for the quota, cooldowns and retry queue, and an in-memory store for tests |
+| `internal/storage/` | bbolt persistence for the quota, cooldowns, retry queue and handled decisions, and an in-memory store for tests |
 | `security/` | `seccomp-bouncer.json`, the OCI seccomp profile (minimal syscall allowlist) |
 | `scripts/` | `validate-seccomp.sh`, a static check of the profile's required syscalls, and `test-coverage.sh`, the 100% coverage gate |
 | `docs/` | Setup, configuration, design, troubleshooting and external references |
@@ -230,6 +230,7 @@ These decisions are intentionally never reported:
 - **Whitelisted IPs** - Addresses matching `IP_WHITELIST`, when it is set (skip reason `whitelist`)
 - **Short decisions** - Bans shorter than `ABUSEIPDB_MIN_DURATION`, when it is set (skip reason `min_duration`), judged by the time the ban has left when it is received
 - **AbuseIPDB-whitelisted IPs** - With `ABUSEIPDB_PRECHECK` on, addresses AbuseIPDB lists as whitelisted (skip reason `abuseipdb_whitelisted`)
+- **Decisions already handled** - Reported, or settled in another way, before a restart; the LAPI sends every active decision again when the bouncer starts (skip reason `already_handled`)
 - **IPs within the cooldown window** - Already reported within `COOLDOWN_DURATION` (default 15 minutes)
 - **Decisions exceeding the daily quota** - Once the limit is reached, no further reports are sent that UTC day
 
@@ -260,10 +261,11 @@ State is stored in a single `state.db` file (bbolt embedded database) inside `DA
 | `quota` | `today` | JSON, for example `{"count":42,"date":"2026-02-17"}` |
 | `cooldown` | The IP address; IPv6 colons become underscores (`2001:db8::1` is stored as `2001_db8__1`) | Cooldown expiry as a big-endian int64 Unix timestamp |
 | `retry` | Same as `cooldown` | JSON, for example `{"ip":"203.0.113.42","scenario":"crowdsecurity/ssh-bf","retry_after":1739837130,"attempts":1}` |
+| `handled` | Decision UUID (`uuid:<uuid>`), or ID and IP (`id:<id>:<ip>`) from an LAPI that sends no UUID | Unix time the decision ends (8 bytes, big-endian) |
 
 Volume mount: `bouncer-state:/data`
 
-The daily quota record resets automatically at UTC midnight. The background janitor (every 5 minutes by default, `JANITOR_INTERVAL`) prunes expired cooldown entries and retry entries that became due more than 24 hours ago. The retry bucket holds decisions waiting for another delivery attempt. All three survive container restarts via the named Docker volume.
+The daily quota record resets automatically at UTC midnight. The background janitor (every 5 minutes by default, `JANITOR_INTERVAL`) prunes expired cooldown entries, handled decisions that have ended and retry entries that became due more than 24 hours ago. The retry bucket holds decisions waiting for another delivery attempt. The handled bucket holds the decisions that need no further report, so a restart, after which the LAPI sends every active decision again, does not report them a second time. All four survive container restarts via the named Docker volume.
 
 ## Observability
 

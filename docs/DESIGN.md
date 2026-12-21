@@ -305,7 +305,7 @@ Sinks own their own category mapping. The `Report` struct carries only `IP`, `De
 
 ## State Management
 
-State is stored in a single `state.db` file using [bbolt](https://github.com/etcd-io/bbolt), an embedded ACID key-value store. The database contains three buckets.
+State is stored in a single `state.db` file using [bbolt](https://github.com/etcd-io/bbolt), an embedded ACID key-value store. The database contains four buckets. A database from an earlier version is opened as it is, and buckets it lacks are created.
 
 ### Daily Quota Counter (`quota` bucket)
 
@@ -342,11 +342,26 @@ This atomic check-and-set eliminates the TOCTOU race present in the earlier sepa
 
 `ip` keeps the original value for the AbuseIPDB call, `retry_after` is the Unix time the entry becomes due, and `attempts` counts the delivery attempts already made. Enqueuing an IP that is already queued replaces its entry. The retry worker dequeues due entries every `RETRY_CHECK_INTERVAL` (and once at startup) and resubmits them to the worker pool.
 
+### Handled Decisions (`handled` bucket)
+
+**Key:** `uuid:<uuid>` when the LAPI sends a UUID, otherwise `id:<id>:<ip>`
+**Value:** big-endian int64 Unix timestamp of the decision's end (8 bytes)
+
+On the first poll after a start the LAPI sends every active decision, not only the new ones. The cooldown is much shorter than a typical ban, so it cannot tell that a 4-hour ban was already reported before the restart. A worker therefore records each decision once nothing more has to be sent for it:
+
+- the report was accepted, or refused as a duplicate, as whitelisted or as invalid
+- the report was written to the retry queue, which delivers it from there
+- the decision was held back by the cooldown, because its IP has just been reported
+
+`handleStreamBatch` skips recorded decisions with the `already_handled` skip reason. A decision dropped for the daily quota or a full worker queue is not recorded, so a restart gives it another chance. A new decision for the same IP has a new identity and is reported once the cooldown has expired. The ID alone would not be a safe key: a recreated LAPI database counts from 1 again, so the IP is part of it.
+
+An entry is only needed while the LAPI can still send the decision, so the janitor deletes it once the decision has ended. At most 100,000 entries are kept (`maxHandledDecisions`); beyond that, the decisions that end first are forgotten.
+
 ### Cooldown Pruning (Janitor)
 
 `internal/bouncer/janitor.go` runs a background goroutine on a configurable tick (`JANITOR_INTERVAL`, default 5 minutes):
 
-1. **Prune:** `store.CooldownPrune()` deletes all cooldown entries whose expiry timestamp is in the past. This bounds the growth of `state.db` to the number of unique IPs seen within the cooldown window. `store.RetryPrune()` removes retry entries that became due more than 24 hours ago.
+1. **Prune:** `store.CooldownPrune()` deletes all cooldown entries whose expiry timestamp is in the past. This bounds the growth of `state.db` to the number of unique IPs seen within the cooldown window. `store.DecisionPrune()` removes handled decisions that have ended. `store.RetryPrune()` removes retry entries that became due more than 24 hours ago.
 2. **DB size metric:** `os.Stat(store.DBPath()).Size()` is written to the `cs_abuseipdb_bbolt_db_size_bytes` Prometheus gauge. This metric is useful for detecting unexpected growth (e.g. a misconfigured cooldown of 0 seconds generating millions of entries).
 3. **Queue and quota gauges:** `cs_abuseipdb_retry_queue_size` and `cs_abuseipdb_quota_remaining` are refreshed from the store.
 

@@ -69,6 +69,31 @@ func TestJanitor_PrunesExpiredEntries(t *testing.T) {
 	}
 }
 
+// TestJanitor_PrunesEndedDecisions verifies the janitor forgets handled
+// decisions once they have ended, and only those.
+func TestJanitor_PrunesEndedDecisions(t *testing.T) {
+	store := openJanitorStore(t, 1000, time.Minute)
+	if err := store.MarkDecisionHandled("uuid:ended", time.Now().Add(-time.Second)); err != nil {
+		t.Fatalf("MarkDecisionHandled: %v", err)
+	}
+	if err := store.MarkDecisionHandled("uuid:active", time.Now().Add(time.Hour)); err != nil {
+		t.Fatalf("MarkDecisionHandled: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := startJanitor(ctx, store, 20*time.Millisecond)
+	time.Sleep(60 * time.Millisecond)
+	cancel()
+	<-done
+
+	if store.DecisionHandled("uuid:ended") {
+		t.Error("expected the ended decision to be forgotten")
+	}
+	if !store.DecisionHandled("uuid:active") {
+		t.Error("expected the active decision to be remembered")
+	}
+}
+
 // TestJanitor_StopsOnContextCancel verifies that a janitor with a 1-hour
 // interval exits within 1 second when its context is cancelled.
 func TestJanitor_StopsOnContextCancel(t *testing.T) {
@@ -123,6 +148,9 @@ func (s *janitorErrorStore) CooldownConsume(string) (bool, error) { return true,
 func (s *janitorErrorStore) Admit(string) (storage.Admission, error) {
 	return storage.AdmitGranted, nil
 }
+func (s *janitorErrorStore) DecisionHandled(string) bool                       { return false }
+func (s *janitorErrorStore) MarkDecisionHandled(string, time.Time) error       { return nil }
+func (s *janitorErrorStore) DecisionPrune() error                              { return errors.New("prune failed") }
 func (s *janitorErrorStore) RetryEnqueue(string, string, time.Time, int) error { return nil }
 func (s *janitorErrorStore) RetryDequeue(time.Time, int) ([]storage.RetryRecord, error) {
 	return nil, nil

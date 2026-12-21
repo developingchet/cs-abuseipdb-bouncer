@@ -8,14 +8,31 @@ import (
 
 // Decision represents a CrowdSec LAPI decision.
 type Decision struct {
-	ID       int64  `json:"id"`
-	Action   string `json:"action"`
-	Origin   string `json:"origin"`
-	Scenario string `json:"scenario"`
-	Scope    string `json:"scope"`
-	Value    string `json:"value"`
-	Duration string `json:"duration"`
-	Type     string `json:"type"`
+	ID       int64     `json:"id"`
+	UUID     string    `json:"uuid"`
+	Action   string    `json:"action"`
+	Origin   string    `json:"origin"`
+	Scenario string    `json:"scenario"`
+	Scope    string    `json:"scope"`
+	Value    string    `json:"value"`
+	Duration string    `json:"duration"`
+	Type     string    `json:"type"`
+	EndsAt   time.Time `json:"ends_at"`
+}
+
+// Key identifies the decision across LAPI polls and restarts: by its UUID
+// when the LAPI sends one, else by its database ID together with the value,
+// because a recreated LAPI database starts counting IDs from 1 again. It is
+// empty when the LAPI sent neither.
+func (d *Decision) Key() string {
+	switch {
+	case d.UUID != "":
+		return "uuid:" + d.UUID
+	case d.ID != 0:
+		return fmt.Sprintf("id:%d:%s", d.ID, d.Value)
+	default:
+		return ""
+	}
 }
 
 // SkipReason is returned by filters when a decision should be skipped.

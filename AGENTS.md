@@ -11,7 +11,7 @@ A CrowdSec bouncer that reads new decisions from the CrowdSec LAPI stream and re
 | `internal/decision/` | Filter implementations and the private/reserved range list |
 | `internal/sink/` | `Sink` interface and typed errors (duplicate, whitelisted, rate limit, permanent, unauthorized) |
 | `internal/sink/abuseipdb/` | AbuseIPDB client and the scenario-to-category mapping (`mapper.go`) |
-| `internal/storage/` | bbolt state (quota, cooldowns, retry queue) and an in-memory store for tests |
+| `internal/storage/` | bbolt state (quota, cooldowns, retry queue, handled decisions) and an in-memory store for tests |
 | `internal/config/` | Environment and YAML configuration with validation |
 | `internal/logger/` | Logrus bridge and API key redaction (`redact.go`) |
 | `internal/metrics/`, `internal/telemetry/` | Prometheus metrics and the LAPI usage-metrics push |

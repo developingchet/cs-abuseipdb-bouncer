@@ -32,7 +32,7 @@ type Bouncer struct {
 	cfg        *config.Config
 	sinks      []sink.Sink
 	preFilters []decision.Filter // pre-queue pipeline (stateless; the workers check cooldown and quota)
-	store      storage.Store     // bbolt-backed persistent state (daily quota + per-IP cooldown)
+	store      storage.Store     // bbolt-backed persistent state (quota, cooldowns, retry queue, handled decisions)
 	stream     *csbouncer.StreamBouncer
 	httpSrv    *http.Server // nil when MetricsAddr == ""
 	pool       *workerPool
@@ -295,14 +295,18 @@ func (b *Bouncer) handleStreamBatch(data *models.DecisionsStreamResponse) {
 		// The scenario is made public-safe here, where the origin is still
 		// known: the report and the retry queue carry only the scenario.
 		origin := ptrStr(d.Origin)
+		duration := ptrStr(d.Duration)
 		dec := &decision.Decision{
+			ID:       d.ID,
+			UUID:     d.UUID,
 			Action:   "add",
 			Origin:   origin,
 			Scenario: decision.PublicScenario(origin, ptrStr(d.Scenario)),
 			Scope:    ptrStr(d.Scope),
 			Value:    ptrStr(d.Value),
-			Duration: ptrStr(d.Duration),
+			Duration: duration,
 			Type:     ptrStr(d.Type),
+			EndsAt:   time.Now().Add(decision.ParseGoDuration(duration)),
 		}
 
 		metrics.DecisionsProcessed.Inc()
@@ -323,6 +327,14 @@ func (b *Bouncer) handleStreamBatch(data *models.DecisionsStreamResponse) {
 				Str("filter", reason.Filter).
 				Str("detail", reason.Detail).
 				Msg("decision filtered (pre-queue)")
+			continue
+		}
+
+		// The first poll after a start returns every active decision, also
+		// those an earlier run has already dealt with.
+		if key := dec.Key(); key != "" && b.store.DecisionHandled(key) {
+			metrics.DecisionsSkipped.WithLabelValues("already_handled").Inc()
+			log.Debug().Str("ip", dec.Value).Msg("decision filtered (already handled)")
 			continue
 		}
 

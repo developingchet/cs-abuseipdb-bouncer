@@ -149,7 +149,7 @@ docker compose up -d --force-recreate abuseipdb-bouncer
 docker logs -f abuseipdb-bouncer
 ```
 
-Look for `"message":"decision filtered (pre-queue)"` and `"decision filtered (cooldown|quota)"` log lines. The `filter` field (and the `filter` label on `cs_abuseipdb_decisions_skipped_total`) identifies which step rejected the decision:
+Look for `"message":"decision filtered (pre-queue)"` and `"decision filtered (cooldown|quota|already handled)"` log lines. The `filter` field (and the `filter` label on `cs_abuseipdb_decisions_skipped_total`) identifies which step rejected the decision:
 
 | filter | Cause | Fix |
 |--------|-------|-----|
@@ -166,6 +166,7 @@ Look for `"message":"decision filtered (pre-queue)"` and `"decision filtered (co
 | `min_duration` | The time the decision has left is below ABUSEIPDB_MIN_DURATION | Lower or disable ABUSEIPDB_MIN_DURATION; see [how the length is judged](CONFIGURATION.md#abuseipdb_min_duration) |
 | `quota` | Daily limit reached | Wait for UTC midnight reset or increase ABUSEIPDB_DAILY_LIMIT |
 | `cooldown` | IP was reported within the cooldown window | Normal -- prevents duplicate reports |
+| `already_handled` | The decision was reported, or settled in another way, before a restart | Normal -- the LAPI sends every active decision again when the bouncer starts |
 | `duplicate` | AbuseIPDB rejected a repeat report within its 15-minute window | Normal; keep `COOLDOWN_DURATION` ≥ 15m to avoid the wasted call |
 | `rejected` | AbuseIPDB returned 422 (invalid parameters) | Check the `detail` in the error log line |
 | `retry_exhausted` | Report failed 6 times in a row | Check AbuseIPDB reachability / API key |
@@ -276,13 +277,13 @@ docker volume rm cs-abuseipdb-bouncer_bouncer-state
 docker compose up -d abuseipdb-bouncer
 ```
 
-This clears the quota counter, all cooldowns and the retry queue.
+This clears the quota counter, all cooldowns, the retry queue and the record of handled decisions, so decisions that are still active are reported again.
 
 ### state.db keeps growing
 
 **Symptom:** `cs_abuseipdb_bbolt_db_size_bytes` rises steadily.
 
-**Cause:** The janitor prunes expired cooldowns and stale retry entries every `JANITOR_INTERVAL` (default 5m); bbolt reuses freed pages but does not shrink the file. Steady growth usually means a very long `COOLDOWN_DURATION` with many distinct IPs, or a large retry queue (`cs_abuseipdb_retry_queue_size`) during a long AbuseIPDB outage.
+**Cause:** The janitor prunes expired cooldowns, ended decisions and stale retry entries every `JANITOR_INTERVAL` (default 5m); bbolt reuses freed pages but does not shrink the file. Steady growth usually means a very long `COOLDOWN_DURATION` with many distinct IPs, many long bans (each is remembered until it ends, up to 100,000), or a large retry queue (`cs_abuseipdb_retry_queue_size`) during a long AbuseIPDB outage.
 
 **Fix:** Check the retry queue size and AbuseIPDB connectivity first. To reclaim disk space, reset the volume as described above.
 

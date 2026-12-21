@@ -1,6 +1,10 @@
 package storage
 
-import "time"
+import (
+	"cmp"
+	"slices"
+	"time"
+)
 
 // Store is the single persistence abstraction replacing *state.Quota and
 // *state.Cooldown. Implementations must be safe for concurrent use.
@@ -34,6 +38,19 @@ type Store interface {
 	// exhausted quota never adds a cooldown entry. On AdmitGranted the
 	// cooldown for ip is set and one quota unit is consumed.
 	Admit(ip string) (Admission, error)
+
+	// DecisionHandled reports whether MarkDecisionHandled was called for the
+	// decision identified by key.
+	DecisionHandled(key string) bool
+
+	// MarkDecisionHandled remembers until endsAt that the decision identified
+	// by key needs no further report, so that the full decision list the LAPI
+	// sends after a restart does not report it again.
+	MarkDecisionHandled(key string, endsAt time.Time) error
+
+	// DecisionPrune forgets handled decisions that have ended. When more than
+	// maxHandledDecisions remain, the ones that end first are forgotten too.
+	DecisionPrune() error
 
 	// RetryEnqueue persists a failed decision for later retry, replacing any
 	// existing entry for ip. retryAfter is the wall-clock time after which the
@@ -74,6 +91,27 @@ const (
 	// AdmitQuotaExhausted means today's quota is used up.
 	AdmitQuotaExhausted
 )
+
+// maxHandledDecisions bounds how many handled decisions are remembered (about
+// 10 MB of state.db). A variable so that tests can lower it.
+var maxHandledDecisions = 100_000
+
+// handledDecision is one remembered decision and its Unix end time.
+type handledDecision struct {
+	key    string
+	endsAt int64
+}
+
+// excessDecisions returns the decisions to forget so that at most
+// maxHandledDecisions remain, those that end first.
+func excessDecisions(handled []handledDecision) []handledDecision {
+	excess := len(handled) - maxHandledDecisions
+	if excess <= 0 {
+		return nil
+	}
+	slices.SortFunc(handled, func(a, b handledDecision) int { return cmp.Compare(a.endsAt, b.endsAt) })
+	return handled[:excess]
+}
 
 // RetryRecord is a single entry returned by RetryDequeue.
 type RetryRecord struct {

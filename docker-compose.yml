@@ -60,7 +60,7 @@ services:
       - WORKER_COUNT=${WORKER_COUNT:-4}
       - WORKER_BUFFER=${WORKER_BUFFER:-256}
 
-      # How often expired cooldowns are pruned and the retry queue is checked.
+      # How often expired state is pruned and the retry queue is checked.
       - JANITOR_INTERVAL=${JANITOR_INTERVAL:-5m}
       - RETRY_CHECK_INTERVAL=${RETRY_CHECK_INTERVAL:-30s}
 
@@ -99,7 +99,7 @@ services:
       # - CONFIG_FILE=/etc/cs-abuseipdb/config.yaml
 
     volumes:
-      # Named volume for bbolt state.db (quota + cooldown persistence).
+      # Named volume for bbolt state.db (quota, cooldowns, retry queue, handled decisions).
       # State persists across container restarts.
       - bouncer-state:/data
 

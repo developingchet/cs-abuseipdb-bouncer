@@ -16,6 +16,7 @@ type MemStore struct {
 	quotaDate   string
 	cooldowns   map[string]int64      // sanitized IP → Unix expiry
 	retries     map[string]retryEntry // sanitized IP → retry entry
+	handled     map[string]int64      // decision key → Unix end time
 }
 
 // NewMemStore creates a fresh in-memory store with the given quota limit and
@@ -27,6 +28,7 @@ func NewMemStore(limit int, cooldown time.Duration) *MemStore {
 		quotaDate:   utcDateString(),
 		cooldowns:   make(map[string]int64),
 		retries:     make(map[string]retryEntry),
+		handled:     make(map[string]int64),
 	}
 }
 
@@ -164,6 +166,40 @@ func (m *MemStore) Admit(ip string) (Admission, error) {
 	m.quotaCount++
 	m.cooldowns[key] = now.Add(m.cooldownDur).Unix()
 	return AdmitGranted, nil
+}
+
+// --- Handled decisions ---
+
+func (m *MemStore) DecisionHandled(key string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	_, ok := m.handled[key]
+	return ok
+}
+
+func (m *MemStore) MarkDecisionHandled(key string, endsAt time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.handled[key] = endsAt.Unix()
+	return nil
+}
+
+func (m *MemStore) DecisionPrune() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now().Unix()
+	var active []handledDecision
+	for key, endsAt := range m.handled {
+		if now >= endsAt {
+			delete(m.handled, key)
+			continue
+		}
+		active = append(active, handledDecision{key, endsAt})
+	}
+	for _, d := range excessDecisions(active) {
+		delete(m.handled, d.key)
+	}
+	return nil
 }
 
 // --- Retry queue ---

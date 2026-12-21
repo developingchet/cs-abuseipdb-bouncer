@@ -701,6 +701,9 @@ func (s *errorStore) CooldownRecord(string) error                               
 func (s *errorStore) CooldownPrune() error                                       { return errors.New("prune failed") }
 func (s *errorStore) CooldownConsume(string) (bool, error)                       { return true, nil }
 func (s *errorStore) Admit(string) (storage.Admission, error)                    { return storage.AdmitGranted, nil }
+func (s *errorStore) DecisionHandled(string) bool                                { return false }
+func (s *errorStore) MarkDecisionHandled(string, time.Time) error                { return nil }
+func (s *errorStore) DecisionPrune() error                                       { return errors.New("prune failed") }
 func (s *errorStore) RetryEnqueue(string, string, time.Time, int) error          { return nil }
 func (s *errorStore) RetryDequeue(time.Time, int) ([]storage.RetryRecord, error) { return nil, nil }
 func (s *errorStore) RetryDelete(string) error                                   { return nil }

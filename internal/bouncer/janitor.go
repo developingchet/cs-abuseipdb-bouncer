@@ -12,7 +12,8 @@ import (
 )
 
 // runJanitor runs periodic background maintenance tasks:
-//   - Prune expired cooldown entries, and retry entries due more than 24h ago.
+//   - Prune expired cooldown entries, handled decisions that have ended, and
+//     retry entries due more than 24h ago.
 //   - Update the BboltDBSizeBytes gauge (for on-disk stores) and the
 //     RetryQueueSize and QuotaRemaining gauges.
 //
@@ -27,6 +28,9 @@ func runJanitor(ctx context.Context, store storage.Store, interval time.Duration
 		case <-ticker.C:
 			if err := store.CooldownPrune(); err != nil {
 				log.Warn().Err(err).Msg("janitor: cooldown prune failed")
+			}
+			if err := store.DecisionPrune(); err != nil {
+				log.Warn().Err(err).Msg("janitor: handled decision prune failed")
 			}
 			if err := store.RetryPrune(time.Now().Add(-24 * time.Hour)); err != nil {
 				log.Warn().Err(err).Msg("janitor: retry prune failed")

@@ -755,3 +755,20 @@ func TestBoltStore_Open_RetryBucketInitError(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "storage: init buckets")
 }
+
+func TestBoltStore_Open_HandledBucketInitError(t *testing.T) {
+	installBoltSeams(t)
+	callCount := 0
+	origCreate := createBucketIfNotExistsFn
+	createBucketIfNotExistsFn = func(tx *bolt.Tx, name []byte) (*bolt.Bucket, error) {
+		callCount++
+		if callCount == 4 { // fail on handled bucket (fourth call)
+			return nil, errors.New("bucket init failed")
+		}
+		return origCreate(tx, name)
+	}
+
+	_, err := Open(filepath.Join(t.TempDir(), "state.db"), 1000, time.Minute)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "storage: init buckets")
+}

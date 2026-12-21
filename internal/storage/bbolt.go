@@ -17,6 +17,7 @@ var (
 	bucketQuota    = []byte("quota")
 	bucketCooldown = []byte("cooldown")
 	bucketRetry    = []byte("retry")
+	bucketHandled  = []byte("handled")
 	keyToday       = []byte("today")
 
 	boltOpenFn                = bolt.Open
@@ -61,16 +62,15 @@ func Open(path string, limit int, cooldown time.Duration) (*BoltStore, error) {
 		return nil, fmt.Errorf("storage: open %s: %w", path, err)
 	}
 
-	// Ensure buckets exist.
+	// Ensure buckets exist. A database from an earlier version gets the
+	// missing ones here.
 	if err := db.Update(func(tx *bolt.Tx) error {
-		if _, err := createBucketIfNotExistsFn(tx, bucketQuota); err != nil {
-			return err
+		for _, name := range [][]byte{bucketQuota, bucketCooldown, bucketRetry, bucketHandled} {
+			if _, err := createBucketIfNotExistsFn(tx, name); err != nil {
+				return err
+			}
 		}
-		if _, err := createBucketIfNotExistsFn(tx, bucketCooldown); err != nil {
-			return err
-		}
-		_, err := createBucketIfNotExistsFn(tx, bucketRetry)
-		return err
+		return nil
 	}); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("storage: init buckets: %w", err)
@@ -305,6 +305,51 @@ func (s *BoltStore) Admit(ip string) (Admission, error) {
 		return 0, err
 	}
 	return result, nil
+}
+
+// --- Handled decisions ---
+
+func (s *BoltStore) DecisionHandled(key string) bool {
+	var handled bool
+	_ = s.db.View(func(tx *bolt.Tx) error {
+		handled = tx.Bucket(bucketHandled).Get([]byte(key)) != nil
+		return nil
+	})
+	return handled
+}
+
+func (s *BoltStore) MarkDecisionHandled(key string, endsAt time.Time) error {
+	val := make([]byte, 8)
+	binary.BigEndian.PutUint64(val, uint64(endsAt.Unix()))
+	return s.db.Update(func(tx *bolt.Tx) error {
+		return tx.Bucket(bucketHandled).Put([]byte(key), val)
+	})
+}
+
+func (s *BoltStore) DecisionPrune() error {
+	now := time.Now().Unix()
+	return s.db.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketHandled)
+		c := b.Cursor()
+		var forget, active []handledDecision
+		for k, v := c.First(); k != nil; k, v = c.Next() {
+			d := handledDecision{key: string(k)}
+			if len(v) >= 8 {
+				d.endsAt = int64(binary.BigEndian.Uint64(v))
+			}
+			if now >= d.endsAt {
+				forget = append(forget, d)
+				continue
+			}
+			active = append(active, d)
+		}
+		for _, d := range append(forget, excessDecisions(active)...) {
+			if err := deleteBucketKeyFn(b, []byte(d.key)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // --- Retry queue ---

@@ -219,7 +219,7 @@ volumes:
   - bouncer-state:/data
 ```
 
-Using ephemeral container storage means the daily quota counter and per-IP cooldowns reset on every restart. A mid-day restart would start a fresh quota count, which can lead to over-reporting if the previous count was close to the limit.
+Using ephemeral container storage means the daily quota counter, the per-IP cooldowns and the record of handled decisions reset on every restart. A mid-day restart would start a fresh quota count, which can lead to over-reporting if the previous count was close to the limit, and every decision that is still active would be reported again.
 
 The bouncer also accepts the legacy `STATE_DIR` environment variable if `DATA_DIR` is not set, for backwards-compatibility with v1.x deployments.
 
@@ -424,8 +424,9 @@ Increase this value if you observe frequent `buffer_full` drops during burst tra
 How often the background janitor goroutine runs. On each tick the janitor:
 
 1. Calls `CooldownPrune()` to delete expired cooldown entries from `state.db`, bounding database growth
-2. Calls `RetryPrune()` to delete retry-queue entries that became due more than 24 hours ago
-3. Updates the `cs_abuseipdb_bbolt_db_size_bytes`, `cs_abuseipdb_retry_queue_size` and `cs_abuseipdb_quota_remaining` gauges
+2. Calls `DecisionPrune()` to forget handled decisions that have ended
+3. Calls `RetryPrune()` to delete retry-queue entries that became due more than 24 hours ago
+4. Updates the `cs_abuseipdb_bbolt_db_size_bytes`, `cs_abuseipdb_retry_queue_size` and `cs_abuseipdb_quota_remaining` gauges
 
 Values below 30 s are rejected at startup. The default of 5 minutes is appropriate for all deployments.
 

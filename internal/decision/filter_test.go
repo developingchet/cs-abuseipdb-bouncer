@@ -105,6 +105,12 @@ func TestPrivateIPReject(t *testing.T) {
 	assert.Nil(t, f(&Decision{Value: "2606:4700::1"}))
 }
 
+func TestDecisionKey(t *testing.T) {
+	assert.Equal(t, "uuid:7b1c", (&Decision{UUID: "7b1c", ID: 7, Value: "203.0.113.42"}).Key())
+	assert.Equal(t, "id:7:203.0.113.42", (&Decision{ID: 7, Value: "203.0.113.42"}).Key())
+	assert.Empty(t, (&Decision{Value: "203.0.113.42"}).Key())
+}
+
 func TestMinDurationFilter(t *testing.T) {
 	t.Run("disabled when zero", func(t *testing.T) {
 		f := MinDurationFilter(0, 0)

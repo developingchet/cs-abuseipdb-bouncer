@@ -116,8 +116,8 @@ func (p *workerPool) processJob(ctx context.Context, job workerJob) {
 		retryDelay = max(retryDelay, delay)
 	}
 
-	if retryDelay > 0 {
-		p.scheduleRetry(job, retryDelay)
+	if retryDelay == 0 || p.scheduleRetry(job, retryDelay) {
+		p.markHandled(d)
 	}
 
 	if reported {
@@ -144,11 +144,24 @@ func (p *workerPool) admit(d *decision.Decision) bool {
 	case storage.AdmitCooldown:
 		metrics.DecisionsSkipped.WithLabelValues("cooldown").Inc()
 		log.Debug().Str("ip", d.Value).Msg("decision filtered (cooldown)")
+		p.markHandled(d)
 	case storage.AdmitQuotaExhausted:
 		metrics.DecisionsSkipped.WithLabelValues("quota").Inc()
 		log.Debug().Str("ip", d.Value).Msg("decision filtered (quota)")
 	}
 	return false
+}
+
+// markHandled remembers d until it ends, so that a restart does not report it
+// again. Decisions without an identity are not remembered.
+func (p *workerPool) markHandled(d *decision.Decision) {
+	key := d.Key()
+	if key == "" {
+		return
+	}
+	if err := p.store.MarkDecisionHandled(key, d.EndsAt); err != nil {
+		log.Warn().Err(err).Str("ip", d.Value).Msg("could not remember the decision; a restart may report it again")
+	}
 }
 
 // reportTo sends r to one sink and classifies the outcome. It returns whether
@@ -223,21 +236,22 @@ func transientRetryDelay(attempt int) time.Duration {
 }
 
 // scheduleRetry persists job for another attempt after delay, or drops it
-// once maxDeliveryAttempts is reached.
-func (p *workerPool) scheduleRetry(job workerJob, delay time.Duration) {
+// once maxDeliveryAttempts is reached. It returns whether job was queued.
+func (p *workerPool) scheduleRetry(job workerJob, delay time.Duration) bool {
 	d := job.d
 	attempts := job.attempts + 1
 	if attempts >= maxDeliveryAttempts {
 		metrics.DecisionsSkipped.WithLabelValues("retry_exhausted").Inc()
 		log.Error().Str("ip", d.Value).Int("attempts", attempts).Msg("giving up after repeated failures -- decision dropped")
-		return
+		return false
 	}
 	retryAt := time.Now().Add(delay)
 	if err := p.store.RetryEnqueue(d.Value, d.Scenario, retryAt, attempts); err != nil {
 		log.Error().Err(err).Str("ip", d.Value).Msg("failed to enqueue retry -- decision lost")
 		metrics.DecisionsSkipped.WithLabelValues("retry_enqueue_failed").Inc()
-		return
+		return false
 	}
 	log.Warn().Str("ip", d.Value).Time("retry_at", retryAt).Int("attempts", attempts).Msg("queued for retry")
 	metrics.RetryQueueEnqueued.Inc()
+	return true
 }
