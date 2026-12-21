@@ -381,6 +381,26 @@ Dashboards that assumed per-poll latencies (e.g. alerting on `cs_abuseipdb_last_
 
 **New `REPORT_DECISION_TYPES` setting.** Every decision type is still reported by default, so upgrading changes nothing until the setting is used. Set `REPORT_DECISION_TYPES=ban` to report bans only, or list the types to report (`ban,captcha`); decisions of other types are dropped before the cooldown and quota checks and counted under `filter="decision_type"` in `cs_abuseipdb_decisions_skipped_total`. Empty entries, entries containing spaces and `*` combined with other types stop the bouncer at startup with a configuration error. The startup log line gains a `report_decision_types` field (`*` when every type is reported), and the debug-level `decision received` line now includes the decision `type`. The bundled `docker-compose.yml` passes each variable explicitly and now includes this one; a Compose file derived from an older copy needs the `REPORT_DECISION_TYPES=${REPORT_DECISION_TYPES:-}` line added before the setting takes effect.
 
+### Upgrading from v2.6.0
+
+**Active decisions are reported once per decision, not once per start.** The LAPI sends every active decision when the bouncer starts, and earlier versions reported each of them again once its cooldown had expired. Handled decisions are now remembered in a new `handled` bucket of `state.db` until they end, and skipped under `filter="already_handled"`. An existing `state.db` is kept and gets the bucket on first start. That first start still reports active decisions once more, because earlier versions left no record of them.
+
+**Local detections of blocklisted IPs are reported.** The decision stream is requested with `dedup=false`. Without it, the LAPI sends only the longest decision per IP, so a local detection of an address on the community blocklist never reached the bouncer. Expect more reports, and a higher `cs_abuseipdb_decisions_processed_total`, because the blocklist entries hidden behind a longer one arrive too before the `origin` filter drops them.
+
+**`ABUSEIPDB_MIN_DURATION` keeps bans of exactly that length.** The LAPI sends the time a ban has left, so `4h` used to skip nearly every 4-hour ban. A ban may now be short of the minimum by up to `POLL_INTERVAL` + `LAPI_TIMEOUT`, at most half of the minimum. If you set `300` to skip 5-minute bans, change it to `600`; see [ABUSEIPDB_MIN_DURATION](docs/CONFIGURATION.md#abuseipdb_min_duration).
+
+**Queued retries follow the current settings.** `IP_WHITELIST`, `REPORT_DECISION_TYPES` and the private-range check apply again before a queued report is sent. A retry on a later UTC day counts towards that day's `ABUSEIPDB_DAILY_LIMIT`. Retries more than 24 hours overdue are dropped at startup, and a newer report for the same IP replaces a queued one. A full worker queue no longer loses due retries, so the `retry_buffer_full` value of the `filter` label is gone.
+
+**Scenario names are matched by whole keywords.** Names containing `bruteforce` or `brute-force`, VPN brute force such as `openvpn-bf`, and names such as `qbittorrent-bf` and `teleport-bf` map to Brute-Force (18) instead of categories taken from fragments of other words. See the [mapping table](docs/CONFIGURATION.md#scenario-category-mapping).
+
+**IPv4-mapped `IP_WHITELIST` entries work.** `::ffff:203.0.113.42` is read as `203.0.113.42`; before, it matched nothing. A mapped prefix shorter than `/96` is a configuration error at startup.
+
+**AbuseIPDB requests use `HTTPS_PROXY`.** If the variable is already set in the bouncer's environment, reports go through that proxy after the upgrade. List `api.abuseipdb.com` in `NO_PROXY` to keep the direct connection.
+
+**Slow AbuseIPDB requests count as `timeout`.** A request that exceeds 15 seconds is counted under `type="timeout"` in `cs_abuseipdb_api_errors_total` instead of `network`, and requests cut off by a shutdown are not counted.
+
+**Downgrading.** Earlier versions open the same `state.db` and ignore the new bucket and fields.
+
 ## Migration from v1.x
 
 | Aspect | v1.x | v2.0 |
