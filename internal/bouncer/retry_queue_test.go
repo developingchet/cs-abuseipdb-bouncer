@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/netip"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -137,20 +138,23 @@ func TestFlushRetryQueue_FullBufferKeepsEntries(t *testing.T) {
 	assert.Equal(t, due, bs.count(), "every decision is reported exactly once")
 }
 
-func TestFlushRetryQueue_EntryInProgressIsNotSubmittedTwice(t *testing.T) {
+// With one worker, one entry is being sent and the other waits in the buffer.
+func TestFlushRetryQueue_SubmittedEntryIsNotSubmittedTwice(t *testing.T) {
 	store := storage.NewMemStore(100, time.Minute)
 	bs := &blockingSink{started: make(chan struct{}, 10), release: make(chan struct{})}
 	b := buildTestBouncer(store, []sink.Sink{bs})
-	require.NoError(t, store.RetryEnqueue(storage.RetryRecord{IP: "203.0.113.42"}, time.Now().Add(-time.Second)))
+	for _, ip := range []string{"203.0.113.42", "203.0.113.43"} {
+		require.NoError(t, store.RetryEnqueue(storage.RetryRecord{IP: ip}, time.Now().Add(-time.Second)))
+	}
 
 	b.flushRetryQueue()
 	<-bs.started
 	b.flushRetryQueue()
-	assert.Empty(t, b.pool.jobCh)
+	assert.Len(t, b.pool.jobCh, 1)
 	close(bs.release)
 	b.pool.stop()
 
-	assert.Equal(t, 1, bs.count())
+	assert.Equal(t, 2, bs.count())
 }
 
 func TestProcessJob_FreshReportEndsQueuedRetry(t *testing.T) {
@@ -274,26 +278,176 @@ func TestProcessJob_StoreFailureKeepsRetryQueued(t *testing.T) {
 	})
 
 	t.Run("not rescheduled", func(t *testing.T) {
-		base := newStore()
+		store := &unwritableStore{MemStore: newStore()}
 		charged := rec
 		charged.ChargedOn = storage.QuotaDate(time.Now())
-		job := dueRetryJob(t, base, charged)
+		job := dueRetryJob(t, store, charged)
 		lost := skipped("retry_enqueue_failed")
-		newOutcomePool(&retryEnqueueErrStore{MemStore: base}, &errSink{err: errors.New("503")}).
-			processJob(context.Background(), job)
-		assert.Equal(t, 1, retryCount(t, base))
+		sent := &hookSink{err: errors.New("503"), hook: func() { store.fail(true) }}
+		newOutcomePool(store, sent).processJob(context.Background(), job)
+		assert.Equal(t, 1, sent.count())
 		assert.Equal(t, lost, skipped("retry_enqueue_failed"), "the entry is still queued")
+		assert.False(t, store.RetryDue("203.0.113.42", time.Now().Add(retryLease-time.Minute)))
+		assert.True(t, store.RetryDue("203.0.113.42", time.Now().Add(retryLease)))
+		assert.Equal(t, 2, dueRetries(t, store)[0].Attempts, "the attempt is counted")
 	})
 }
 
-func TestProcessJob_RetryExhausted_DropFailureIsTolerated(t *testing.T) {
+// unwritableStore refuses every write while fail is set, as state.db does on
+// a full or read-only volume. Reads keep working.
+type unwritableStore struct {
+	*storage.MemStore
+	failing atomic.Bool
+}
+
+var errUnwritable = errors.New("no space left on device")
+
+func (s *unwritableStore) fail(v bool) { s.failing.Store(v) }
+
+func (s *unwritableStore) Admit(ip string) (storage.Admission, error) {
+	if s.failing.Load() {
+		return 0, errUnwritable
+	}
+	return s.MemStore.Admit(ip)
+}
+
+func (s *unwritableStore) QuotaConsume() (bool, error) {
+	if s.failing.Load() {
+		return false, errUnwritable
+	}
+	return s.MemStore.QuotaConsume()
+}
+
+func (s *unwritableStore) RetryEnqueue(rec storage.RetryRecord, retryAfter time.Time) error {
+	if s.failing.Load() {
+		return errUnwritable
+	}
+	return s.MemStore.RetryEnqueue(rec, retryAfter)
+}
+
+func (s *unwritableStore) RetryDelete(ip string) error {
+	if s.failing.Load() {
+		return errUnwritable
+	}
+	return s.MemStore.RetryDelete(ip)
+}
+
+func (s *unwritableStore) RetryDrop(ip string) error {
+	if s.failing.Load() {
+		return errUnwritable
+	}
+	return s.MemStore.RetryDrop(ip)
+}
+
+// hookSink calls hook during every report and then returns err.
+type hookSink struct {
+	countingSink
+	hook func()
+	err  error
+}
+
+func (s *hookSink) Report(ctx context.Context, r *sink.Report) error {
+	s.hook()
+	_ = s.countingSink.Report(ctx, r)
+	return s.err
+}
+
+func TestFlushRetryQueue_NothingIsSentWhileStoreIsUnwritable(t *testing.T) {
+	for name, chargedOn := range map[string]string{
+		"charged today":     storage.QuotaDate(time.Now()),
+		"charged yesterday": yesterday(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := &unwritableStore{MemStore: storage.NewMemStore(100, time.Minute)}
+			rec := storage.RetryRecord{IP: "203.0.113.42", Attempts: 1, ChargedOn: chargedOn}
+			require.NoError(t, store.RetryEnqueue(rec, time.Now().Add(-time.Second)))
+			cs := &countingSink{}
+			check := func() {
+				b := buildTestBouncer(store, []sink.Sink{cs})
+				b.flushRetryQueue()
+				b.pool.stop()
+			}
+
+			store.fail(true)
+			check()
+			check()
+			assert.Zero(t, cs.count())
+			assert.Equal(t, 1, dueRetries(t, store)[0].Attempts)
+
+			store.fail(false)
+			check()
+			check()
+			assert.Equal(t, 1, cs.count())
+		})
+	}
+}
+
+func TestHandleStreamBatch_NothingIsSentWhileStoreIsUnwritable(t *testing.T) {
+	store := &unwritableStore{MemStore: storage.NewMemStore(100, time.Minute)}
+	store.fail(true)
+	cs := &countingSink{}
+
+	b := newBatchBouncer(store, cs, 1, 16)
+	b.handleStreamBatch(streamBatch(batchDecision{1, "203.0.113.42", "crowdsec", "crowdsecurity/ssh-bf", "4h"}))
+	b.pool.stop()
+
+	assert.Zero(t, cs.count())
+	assert.False(t, store.DecisionHandled("id:1:203.0.113.42"), "a restart gives it another chance")
+}
+
+func TestProcessJob_RetryAttemptIsRecordedBeforeSending(t *testing.T) {
+	store := storage.NewMemStore(100, time.Minute)
+	job := dueRetryJob(t, store, storage.RetryRecord{IP: "203.0.113.42", Attempts: 1, ChargedOn: yesterday()})
+	hs := &hookSink{hook: func() {
+		assert.False(t, store.RetryDue("203.0.113.42", time.Now()))
+		recs := dueRetries(t, store)
+		if assert.Len(t, recs, 1, "a crash now does not lose the report") {
+			assert.Equal(t, 2, recs[0].Attempts)
+			assert.Equal(t, storage.QuotaDate(time.Now()), recs[0].ChargedOn)
+		}
+	}}
+
+	newOutcomePool(store, hs).processJob(context.Background(), job)
+
+	assert.Equal(t, 1, hs.count())
+	assert.Zero(t, retryCount(t, store))
+}
+
+func TestProcessJob_UnrecordedRetryAttemptReturnsQuotaUnit(t *testing.T) {
+	base := storage.NewMemStore(100, time.Minute)
+	job := dueRetryJob(t, base, storage.RetryRecord{IP: "203.0.113.42", Attempts: 1, ChargedOn: yesterday()})
+	cs := &countingSink{}
+
+	newOutcomePool(&retryEnqueueErrStore{MemStore: base}, cs).processJob(context.Background(), job)
+
+	assert.Zero(t, cs.count())
+	assert.Zero(t, base.QuotaCount())
+}
+
+// The process can end between the last attempt and the write of its outcome.
+func TestProcessJob_RetryWithoutAttemptsLeftIsNotSent(t *testing.T) {
+	store := storage.NewMemStore(100, time.Minute)
+	cs := &countingSink{}
+	before := skipped("retry_exhausted")
+
+	newOutcomePool(store, cs).processJob(context.Background(), dueRetryJob(t, store, storage.RetryRecord{
+		IP: "203.0.113.42", Attempts: maxDeliveryAttempts, ChargedOn: storage.QuotaDate(time.Now()),
+	}))
+
+	assert.Zero(t, cs.count())
+	assert.Zero(t, retryCount(t, store))
+	assert.Equal(t, before+1, skipped("retry_exhausted"))
+}
+
+func TestProcessJob_RetryExhausted_DropFailureKeepsEntry(t *testing.T) {
 	store := retryDropErrStore{storage.NewMemStore(100, time.Minute)}
 	p := newOutcomePool(store, &errSink{err: errors.New("503")})
 	before := skipped("retry_exhausted")
 
 	p.processJob(context.Background(), dueRetryJob(t, store, storage.RetryRecord{IP: "203.0.113.42", Attempts: maxDeliveryAttempts - 1}))
 
-	assert.Equal(t, before+1, skipped("retry_exhausted"))
+	assert.Equal(t, before, skipped("retry_exhausted"), "counted once it is dropped")
+	assert.Equal(t, maxDeliveryAttempts, dueRetries(t, store)[0].Attempts)
 }
 
 // seedStore opens the state.db of cfg, passes it to seed and closes it again.

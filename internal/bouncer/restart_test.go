@@ -120,8 +120,12 @@ func TestProcessJob_MarkFailureKeepsReport(t *testing.T) {
 	cs := &countingSink{}
 	d := &decision.Decision{UUID: "7b1c", Value: "203.0.113.42", EndsAt: time.Now().Add(time.Hour)}
 
-	newOutcomePool(store, cs).processJob(context.Background(), workerJob{d: d})
+	p := newOutcomePool(store, cs)
+	p.processJob(context.Background(), workerJob{d: d})
 
 	assert.Equal(t, 1, cs.count())
 	assert.False(t, store.DecisionHandled(d.Key()))
+
+	p.processJob(context.Background(), workerJob{d: d})
+	assert.Equal(t, 1, cs.count(), "the cooldown written before the report holds it back")
 }

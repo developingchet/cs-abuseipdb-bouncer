@@ -398,8 +398,9 @@ func TestWorkerPool_RetryJob_OnRateLimit_ReEnqueues(t *testing.T) {
 	// A retry job that gets rate-limited again must re-enqueue.
 	pool.processJob(context.Background(), dueRetryJob(t, base, storage.RetryRecord{IP: "203.0.113.42", Attempts: 1}))
 
+	// One write records the attempt, one the new retry time.
 	ips := store.enqueuedIPs()
-	if len(ips) != 1 {
-		t.Fatalf("expected 1 re-enqueued retry, got %d", len(ips))
+	if len(ips) != 2 {
+		t.Fatalf("expected 2 writes of the queued retry, got %d", len(ips))
 	}
 }

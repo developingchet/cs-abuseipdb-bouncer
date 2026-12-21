@@ -28,6 +28,10 @@ const (
 	// shutdownRetryDelay is used for reports interrupted by shutdown so they
 	// are delivered soon after the next start.
 	shutdownRetryDelay = 10 * time.Second
+	// retryLease is how long a queued report stays out of the queue once a
+	// worker starts to send it. It is longer than any send takes, and it is the
+	// delay before the next attempt when the outcome could not be recorded.
+	retryLease = 5 * time.Minute
 )
 
 // workerJob is one report to send.
@@ -37,8 +41,9 @@ type workerJob struct {
 	// report covers too.
 	others  []*decision.Decision
 	isRetry bool
-	// attempts is the number of delivery attempts already made for d
-	// (0 for a fresh decision, RetryRecord.Attempts for a retry).
+	// attempts is the number of delivery attempts made for d: 0 for a fresh
+	// decision, RetryRecord.Attempts for a retry. processJob counts the
+	// attempt it is about to make.
 	attempts int
 	// chargedOn is the storage.QuotaDate of the day whose quota paid for d.
 	chargedOn string
@@ -106,7 +111,8 @@ type workerPool struct {
 	health  *healthState
 
 	// retrying holds the IPs of submitted retries whose outcome is not known
-	// yet. Their entries are still in the store, and still due.
+	// yet. Their entries are still in the store, and still due until a worker
+	// takes them up.
 	retrying sync.Map
 }
 
@@ -193,6 +199,7 @@ func (p *workerPool) processJob(ctx context.Context, job workerJob) {
 		if !p.admit(job) {
 			return
 		}
+		job.attempts++
 	}
 
 	r := &sink.Report{
@@ -203,7 +210,7 @@ func (p *workerPool) processJob(ctx context.Context, job workerJob) {
 	reported := false
 	var retryDelay time.Duration
 	for _, s := range p.sinks {
-		ok, delay := p.reportTo(ctx, s, r, job.attempts+1)
+		ok, delay := p.reportTo(ctx, s, r, job.attempts)
 		reported = reported || ok
 		retryDelay = max(retryDelay, delay)
 	}
@@ -249,9 +256,15 @@ func (p *workerPool) admit(job workerJob) bool {
 	return false
 }
 
-// admitRetry decides whether a queued decision is sent now. The cooldown was
-// set on the first attempt and is not checked again. The quota unit counts for
-// the day it was charged on, so a retry on a later day needs another one.
+// admitRetry decides whether a queued decision is sent now, and counts the
+// attempt. The cooldown was set on the first attempt and is not checked again.
+// The quota unit counts for the day it was charged on, so a retry on a later day
+// needs another one.
+//
+// The attempt is written to the store before the report is sent, with the entry
+// moved ahead by retryLease. When that write fails nothing is sent: an entry
+// that cannot be updated would otherwise stay due, and be sent at every check
+// for as long as the store is not writable.
 func (p *workerPool) admitRetry(job *workerJob) bool {
 	ip := job.d.Value
 	now := time.Now()
@@ -259,21 +272,34 @@ func (p *workerPool) admitRetry(job *workerJob) bool {
 		// A newer decision for the IP was reported or queued in the meantime.
 		return false
 	}
-	today := storage.QuotaDate(now)
-	if job.chargedOn == today {
-		return true
-	}
-	ok, err := p.store.QuotaConsume()
-	if err != nil {
-		log.Warn().Err(err).Str("ip", ip).Msg("could not charge a retry to today's quota; it stays queued")
+	if job.attempts >= maxDeliveryAttempts {
+		// The outcome of the last attempt was never recorded.
+		p.dropExhausted(*job)
 		return false
 	}
-	if !ok {
-		p.postponeRetry(*job, nextQuotaDay(now))
+	charged := false
+	if today := storage.QuotaDate(now); job.chargedOn != today {
+		ok, err := p.store.QuotaConsume()
+		if err != nil {
+			log.Warn().Err(err).Str("ip", ip).Msg("could not charge a retry to today's quota; it stays queued")
+			return false
+		}
+		if !ok {
+			p.postponeRetry(*job, nextQuotaDay(now))
+			return false
+		}
+		charged = true
+		job.chargedOn = today
+		metrics.QuotaRemaining.Set(float64(p.store.QuotaRemaining()))
+	}
+	job.attempts++
+	if err := p.store.RetryEnqueue(job.retryRecord(), now.Add(retryLease)); err != nil {
+		log.Warn().Err(err).Str("ip", ip).Msg("could not record a retry attempt; the report is not sent and stays queued")
+		if charged {
+			p.releaseQuota(ip)
+		}
 		return false
 	}
-	job.chargedOn = today
-	metrics.QuotaRemaining.Set(float64(p.store.QuotaRemaining()))
 	return true
 }
 
@@ -294,7 +320,8 @@ func nextQuotaDay(t time.Time) time.Time {
 
 // endRetry removes the queue entry for ip once a report for it needs no
 // further attempt. For a fresh decision that is an entry an earlier decision
-// left behind, which would only send a second report.
+// left behind, which would only send a second report. If the entry cannot be
+// removed, maxDeliveryAttempts still bounds how often it is sent.
 func (p *workerPool) endRetry(ip string) {
 	if err := p.store.RetryDelete(ip); err != nil {
 		log.Warn().Err(err).Str("ip", ip).Msg("could not remove a queued retry; it may be reported again")
@@ -384,23 +411,30 @@ func transientRetryDelay(attempt int) time.Duration {
 	return min(d, retryMaxDelay)
 }
 
+// dropExhausted removes a queued decision that has used up its attempts. If
+// that fails, the entry stays and is dropped at a later check.
+func (p *workerPool) dropExhausted(job workerJob) {
+	ip := job.d.Value
+	if err := p.store.RetryDrop(ip); err != nil {
+		log.Warn().Err(err).Str("ip", ip).Msg("could not remove the dropped decision from the retry queue")
+		return
+	}
+	metrics.DecisionsSkipped.WithLabelValues("retry_exhausted").Inc()
+	log.Error().Str("ip", ip).Int("attempts", job.attempts).Msg("giving up after repeated failures -- decision dropped")
+}
+
 // scheduleRetry persists job for another attempt after delay, or drops it
 // once maxDeliveryAttempts is reached. It returns whether job was queued.
 func (p *workerPool) scheduleRetry(job workerJob, delay time.Duration) bool {
 	ip := job.d.Value
-	job.attempts++
 	if job.attempts >= maxDeliveryAttempts {
-		metrics.DecisionsSkipped.WithLabelValues("retry_exhausted").Inc()
-		log.Error().Str("ip", ip).Int("attempts", job.attempts).Msg("giving up after repeated failures -- decision dropped")
-		if err := p.store.RetryDrop(ip); err != nil {
-			log.Warn().Err(err).Str("ip", ip).Msg("could not remove the dropped decision from the retry queue")
-		}
+		p.dropExhausted(job)
 		return false
 	}
 	retryAt := time.Now().Add(delay)
 	if err := p.store.RetryEnqueue(job.retryRecord(), retryAt); err != nil {
 		if job.isRetry {
-			log.Error().Err(err).Str("ip", ip).Msg("failed to update a queued retry -- it is sent again at the next check")
+			log.Error().Err(err).Str("ip", ip).Dur("retry_in", retryLease).Msg("failed to update a queued retry -- it keeps the time set before the attempt")
 			return false
 		}
 		log.Error().Err(err).Str("ip", ip).Msg("failed to enqueue retry -- decision lost")
