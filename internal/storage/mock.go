@@ -16,6 +16,7 @@ type MemStore struct {
 	quotaDate   string
 	cooldowns   map[string]int64      // sanitized IP → Unix expiry
 	retries     map[string]retryEntry // sanitized IP → retry entry
+	handled     map[string]int64      // decision key → Unix end time
 }
 
 // NewMemStore creates a fresh in-memory store with the given quota limit and
@@ -27,6 +28,7 @@ func NewMemStore(limit int, cooldown time.Duration) *MemStore {
 		quotaDate:   utcDateString(),
 		cooldowns:   make(map[string]int64),
 		retries:     make(map[string]retryEntry),
+		handled:     make(map[string]int64),
 	}
 }
 
@@ -166,12 +168,48 @@ func (m *MemStore) Admit(ip string) (Admission, error) {
 	return AdmitGranted, nil
 }
 
-// --- Retry queue ---
+// --- Handled decisions ---
 
-func (m *MemStore) RetryEnqueue(ip, scenario string, retryAfter time.Time, attempts int) error {
+func (m *MemStore) DecisionHandled(key string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.retries[sanitizeIP(ip)] = retryEntry{IP: ip, Scenario: scenario, RetryAfter: retryAfter.Unix(), Attempts: attempts}
+	_, ok := m.handled[key]
+	return ok
+}
+
+func (m *MemStore) MarkDecisionsHandled(endsAt map[string]time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for key, end := range endsAt {
+		m.handled[key] = end.Unix()
+	}
+	return nil
+}
+
+func (m *MemStore) DecisionPrune() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now().Unix()
+	var active []handledDecision
+	for key, endsAt := range m.handled {
+		if now >= endsAt {
+			delete(m.handled, key)
+			continue
+		}
+		active = append(active, handledDecision{key, endsAt})
+	}
+	for _, d := range excessDecisions(active) {
+		delete(m.handled, d.key)
+	}
+	return nil
+}
+
+// --- Retry queue ---
+
+func (m *MemStore) RetryEnqueue(rec RetryRecord, retryAfter time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.retries[sanitizeIP(rec.IP)] = rec.entry(retryAfter)
 	return nil
 }
 
@@ -185,22 +223,40 @@ func (m *MemStore) RetryDequeue(now time.Time, limit int) ([]RetryRecord, error)
 			break
 		}
 		if e.RetryAfter <= nowUnix {
-			records = append(records, RetryRecord{
-				BucketKey: k,
-				IP:        e.IP,
-				Scenario:  e.Scenario,
-				Attempts:  e.Attempts,
-			})
+			records = append(records, e.record(k))
 		}
 	}
 	return records, nil
 }
 
-func (m *MemStore) RetryDelete(bucketKey string) error {
+func (m *MemStore) RetryDue(ip string, now time.Time) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	delete(m.retries, bucketKey)
+	e, ok := m.retries[sanitizeIP(ip)]
+	return ok && e.RetryAfter <= now.Unix()
+}
+
+func (m *MemStore) RetryDelete(ip string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.retries, sanitizeIP(ip))
 	return nil
+}
+
+func (m *MemStore) RetryDrop(ip string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.dropRetry(sanitizeIP(ip))
+	return nil
+}
+
+// dropRetry removes the entry under key and the records that its decisions
+// were handled. The caller holds mu.
+func (m *MemStore) dropRetry(key string) {
+	for _, decisionKey := range m.retries[key].DecisionKeys {
+		delete(m.handled, decisionKey)
+	}
+	delete(m.retries, key)
 }
 
 func (m *MemStore) RetryCount() (int, error) {
@@ -215,7 +271,7 @@ func (m *MemStore) RetryPrune(olderThan time.Time) error {
 	threshold := olderThan.Unix()
 	for k, e := range m.retries {
 		if e.RetryAfter < threshold {
-			delete(m.retries, k)
+			m.dropRetry(k)
 		}
 	}
 	return nil

@@ -105,20 +105,33 @@ func TestPrivateIPReject(t *testing.T) {
 	assert.Nil(t, f(&Decision{Value: "2606:4700::1"}))
 }
 
+func TestDecisionKey(t *testing.T) {
+	assert.Equal(t, "uuid:7b1c", (&Decision{UUID: "7b1c", ID: 7, Value: "203.0.113.42"}).Key())
+	assert.Equal(t, "id:7:203.0.113.42", (&Decision{ID: 7, Value: "203.0.113.42"}).Key())
+	assert.Empty(t, (&Decision{Value: "203.0.113.42"}).Key())
+}
+
 func TestMinDurationFilter(t *testing.T) {
 	t.Run("disabled when zero", func(t *testing.T) {
-		f := MinDurationFilter(0)
+		f := MinDurationFilter(0, 0)
 		assert.Nil(t, f(&Decision{Duration: "1s"}))
 		assert.Nil(t, f(&Decision{Duration: "0s"}))
 	})
 
 	t.Run("rejects short durations", func(t *testing.T) {
-		f := MinDurationFilter(5 * time.Minute)
+		f := MinDurationFilter(5*time.Minute, 0)
 		assert.NotNil(t, f(&Decision{Duration: "4m59s"}))
 		assert.NotNil(t, f(&Decision{Duration: "60s"}))
 		assert.Nil(t, f(&Decision{Duration: "5m"}))
 		assert.Nil(t, f(&Decision{Duration: "1h"}))
 		assert.Nil(t, f(&Decision{Duration: "72h30m15s"}))
+	})
+
+	t.Run("allows for the delivery delay", func(t *testing.T) {
+		f := MinDurationFilter(5*time.Minute, 20*time.Second)
+		assert.Nil(t, f(&Decision{Duration: "4m59s"}))
+		assert.Nil(t, f(&Decision{Duration: "4m40s"}))
+		assert.NotNil(t, f(&Decision{Duration: "4m39s"}))
 	})
 }
 

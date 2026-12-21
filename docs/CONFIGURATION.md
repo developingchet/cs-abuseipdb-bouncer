@@ -11,6 +11,7 @@ Complete reference for all configuration options in the CrowdSec AbuseIPDB Bounc
     - [Usage Metrics Telemetry](#usage-metrics-telemetry)
   - [Optional — Networking & Logging](#optional--networking--logging)
     - [LAPI_TIMEOUT](#lapi_timeout)
+    - [HTTPS_PROXY and NO_PROXY](#https_proxy-and-no_proxy)
   - [Optional — Concurrency](#optional--concurrency)
     - [RETRY_CHECK_INTERVAL](#retry_check_interval)
 - [Scenario Category Mapping](#scenario-category-mapping)
@@ -34,7 +35,7 @@ All configuration is via environment variables (or an optional YAML file set by 
 
 URL of the CrowdSec Local API. Use the Docker service name when CrowdSec is on the same Docker network; use a hostname or IP for a remote LAPI.
 
-TLS is supported natively. For self-signed certificates, also set `TLS_SKIP_VERIFY=true`.
+TLS is supported natively. For a self-signed certificate or a private CA, set `CROWDSEC_LAPI_TLS_CA_CERT_PATH` to the certificate or CA bundle, which keeps verification on. It works with an API key as well as with mTLS.
 
 #### LAPI Authentication (API Key OR mTLS)
 
@@ -48,8 +49,8 @@ The bouncer supports two mutually exclusive authentication modes for LAPI connec
 | `CROWDSEC_LAPI_KEY_FILE` | No | _(unset)_ | File-based alternative to `CROWDSEC_LAPI_KEY`; ignored when direct key is set. |
 | `CROWDSEC_LAPI_TLS_CERT_PATH` | Yes (mTLS mode) | _(unset)_ | Client certificate path for mTLS auth to LAPI. |
 | `CROWDSEC_LAPI_TLS_KEY_PATH` | Yes (mTLS mode) | _(unset)_ | Client private key path for mTLS auth to LAPI. |
-| `CROWDSEC_LAPI_TLS_CA_CERT_PATH` | No | _(unset)_ | Optional custom CA bundle path for validating the LAPI server certificate. |
-| `TLS_SKIP_VERIFY` | No | `false` | Disables TLS certificate verification. Security-sensitive; use only for controlled/self-signed environments. |
+| `CROWDSEC_LAPI_TLS_CA_CERT_PATH` | No | _(unset)_ | Path of a custom CA bundle, or of a self-signed certificate, for validating the LAPI server certificate. Works in both modes. |
+| `TLS_SKIP_VERIFY` | No | `false` | Disables TLS certificate verification. Security-sensitive; for a self-signed certificate, prefer `CROWDSEC_LAPI_TLS_CA_CERT_PATH`. |
 
 Validation rules:
 - Configure exactly one LAPI auth mode: API key **or** mTLS.
@@ -125,10 +126,14 @@ Plain integer seconds are accepted only in the environment variable. In a `CONFI
 
 Skip decisions shorter than this duration. The decision's `duration` field is parsed and compared before enqueueing.
 
+CrowdSec's LAPI sends the time a decision has left, not its original length, so a 4-hour ban already reads `3h59m50s` when the next poll picks it up. To keep bans of exactly the configured length, a decision passes when it is short of the minimum by at most `POLL_INTERVAL` + `LAPI_TIMEOUT` (20 seconds with the defaults, 40 seconds with the bundled `docker-compose.yml`), and never by more than half of the minimum. Choose a value between the ban lengths you want to skip and those you want to report: `10m`, not `5m`, skips 5-minute bans.
+
+A decision that arrives later than that, for example after the bouncer or the LAPI was down for a while, is still judged by the time it has left. A ban that was long enough when it was issued can then be skipped.
+
 | Value | Effect |
 |-------|--------|
 | `0` | Disabled — report all decisions regardless of duration |
-| `300` or `5m` | Skip bans shorter than 5 minutes (typical test decisions) |
+| `600` or `10m` | Skip bans shorter than 10 minutes, such as 5-minute test bans |
 | `3600` or `1h` | Report only bans of 1 hour or longer |
 | `86400` or `24h` | Report only bans of 24 hours or longer |
 
@@ -182,6 +187,7 @@ Accepted formats (mix freely):
 - IPv4 CIDR: `203.0.113.0/24`
 - Single IPv6: `2001:db8::1`
 - IPv6 CIDR: `2001:db8::/32`
+- IPv4-mapped IPv6: `::ffff:203.0.113.42` and `::ffff:203.0.113.0/120` are read as `203.0.113.42` and `203.0.113.0/24`; a mapped prefix shorter than `/96` is invalid
 
 Host bits are silently masked (`192.0.2.5/24` → `192.0.2.0/24`).
 Whitespace around commas is ignored.
@@ -192,6 +198,8 @@ IP_WHITELIST=203.0.113.0/24,198.51.100.42,2001:db8::/32
 
 Matching decisions are counted in the
 `cs_abuseipdb_decisions_skipped_total{filter="whitelist"}` Prometheus metric.
+After a restart the list also applies to reports already waiting in the retry
+queue.
 
 Invalid entries cause a startup validation error listing the bad values.
 
@@ -213,7 +221,7 @@ volumes:
   - bouncer-state:/data
 ```
 
-Using ephemeral container storage means the daily quota counter and per-IP cooldowns reset on every restart. A mid-day restart would start a fresh quota count, which can lead to over-reporting if the previous count was close to the limit.
+Using ephemeral container storage means the daily quota counter, the per-IP cooldowns and the record of handled decisions reset on every restart. A mid-day restart would start a fresh quota count, which can lead to over-reporting if the previous count was close to the limit, and every decision that is still active would be reported again.
 
 The bouncer also accepts the legacy `STATE_DIR` environment variable if `DATA_DIR` is not set, for backwards-compatibility with v1.x deployments.
 
@@ -360,7 +368,7 @@ Log lines from the CrowdSec client library (LAPI connection and poll errors) are
 **Type:** Boolean
 **Default:** `false`
 
-When `true`, the bouncer skips TLS certificate verification when connecting to the LAPI. Required only when the LAPI uses a self-signed certificate not present in the container's CA bundle.
+When `true`, the bouncer skips TLS certificate verification when connecting to the LAPI. For a self-signed certificate, set `CROWDSEC_LAPI_TLS_CA_CERT_PATH` instead. Use this setting only when that is not possible, for example when the certificate does not name the host in `CROWDSEC_LAPI_URL`.
 
 Do not enable this in production unless your LAPI is on a trusted private network. Enabling it removes protection against man-in-the-middle attacks on the LAPI connection.
 
@@ -373,6 +381,15 @@ Do not enable this in production unless your LAPI is on a trusted private networ
 HTTP client timeout for all LAPI requests (both the decision stream poll and the usage-metrics push). Values below 200 ms are rejected at startup.
 
 The default of 10 s is appropriate for all deployments. Increase this value only if your LAPI is on a high-latency remote connection.
+
+#### HTTPS_PROXY and NO_PROXY
+
+**Type:** String (URL) and string (comma-separated hosts, domains and CIDRs)
+**Default:** _(unset, direct connection)_
+
+On a host that reaches the internet only through a proxy, set `HTTPS_PROXY` (for example `http://proxy.example.com:3128`) to send the AbuseIPDB requests through it. AbuseIPDB is always contacted over HTTPS, so `HTTP_PROXY` does not affect the reports. `HTTPS_PROXY` does not affect the LAPI connection. Go also applies `HTTP_PROXY` to a plain `http://` LAPI; if that variable is set, list the LAPI host in `NO_PROXY`.
+
+These are the standard proxy variables, read from the environment only, not from `CONFIG_FILE`. The bundled `docker-compose.yml` has them as commented lines; uncomment them to pass the values on.
 
 ---
 
@@ -396,7 +413,7 @@ Increasing this value helps during high-frequency ban waves (e.g. a DDoS generat
 **Default:** `256`
 **Range:** 1–10000
 
-Size of the in-memory job queue between the event loop and the worker pool. If new decisions arrive faster than workers can dispatch them, the queue absorbs the burst. When the queue is full, excess decisions are dropped immediately and counted in the `cs_abuseipdb_decisions_skipped_total{filter="buffer_full"}` metric. A due retry that finds the queue full is counted under both `buffer_full` and `retry_buffer_full`.
+Size of the in-memory job queue between the event loop and the worker pool. If new decisions arrive faster than workers can dispatch them, the queue absorbs the burst. All decisions one poll brings for the same IP share one slot. When the queue is full, excess decisions are dropped immediately and counted in the `cs_abuseipdb_decisions_skipped_total{filter="buffer_full"}` metric. A due retry that finds the queue full stays in the retry queue and is submitted at a later check (see `RETRY_CHECK_INTERVAL`).
 
 Increase this value if you observe frequent `buffer_full` drops during burst traffic and cannot increase `WORKER_COUNT` further (e.g. due to AbuseIPDB rate limits).
 
@@ -409,8 +426,9 @@ Increase this value if you observe frequent `buffer_full` drops during burst tra
 How often the background janitor goroutine runs. On each tick the janitor:
 
 1. Calls `CooldownPrune()` to delete expired cooldown entries from `state.db`, bounding database growth
-2. Calls `RetryPrune()` to delete retry-queue entries that became due more than 24 hours ago
-3. Updates the `cs_abuseipdb_bbolt_db_size_bytes`, `cs_abuseipdb_retry_queue_size` and `cs_abuseipdb_quota_remaining` gauges
+2. Calls `DecisionPrune()` to forget handled decisions that have ended
+3. Calls `RetryPrune()` to delete retry-queue entries that became due more than 24 hours ago
+4. Updates the `cs_abuseipdb_bbolt_db_size_bytes`, `cs_abuseipdb_retry_queue_size` and `cs_abuseipdb_quota_remaining` gauges
 
 Values below 30 s are rejected at startup. The default of 5 minutes is appropriate for all deployments.
 
@@ -428,7 +446,14 @@ How often the background retry worker checks the persistent retry queue (in `sta
 | Network error, timeout, 5xx or any other unexpected status after the client's 3 in-line attempts; 401 | 1 m, doubling per attempt, capped at 30 m |
 | Interrupted by shutdown | 10 s after the next start |
 
-Each decision is attempted at most 6 times in total, then dropped (`cs_abuseipdb_decisions_skipped_total{filter="retry_exhausted"}`). Duplicate-report 429s and 422 validation errors are never retried. Retries do not consume the local daily quota or cooldown again — those were charged on the first attempt. Each check resubmits at most 50 due entries, and the janitor deletes entries that became due more than 24 hours ago.
+Each decision is attempted at most 6 times in total, then dropped (`cs_abuseipdb_decisions_skipped_total{filter="retry_exhausted"}`). Duplicate-report 429s and 422 validation errors are never retried. Each check submits at most 50 due entries. An entry stays in the queue until its report is done, so a full worker queue or a crash does not lose it. Entries that became due more than 24 hours ago are deleted, at startup before the first check and then by the janitor.
+
+- **Filters:** `IP_WHITELIST`, `REPORT_DECISION_TYPES` and the private-range check apply again before a queued decision is sent. One that no longer passes is removed from the queue and counted under the filter's name. Entries queued by v2.6.0 or earlier have no decision type and are not checked against `REPORT_DECISION_TYPES`.
+- **Daily quota:** a retry on the same UTC day uses the quota unit charged on the first attempt. A retry on a later day is charged to that day. When `ABUSEIPDB_DAILY_LIMIT` is already used up, the entry waits for the next UTC midnight, which does not count as an attempt.
+- **Report time:** a queued report is sent with the time the decision was first received, so AbuseIPDB does not date it with the time of the retry.
+- **Newer decisions:** a queued entry is removed when a newer decision for the same IP is reported first.
+- **Cooldown:** a retry that AbuseIPDB accepts, or refuses as a duplicate, starts the `COOLDOWN_DURATION` of its IP again.
+- **State volume:** each attempt is recorded in `state.db` before the report is sent. While the file cannot be written, for example because the volume is full, nothing is sent: queued reports stay in the queue (`could not record a retry attempt` in the log), and new decisions are dropped (`admission error`).
 
 Values below 10 s are rejected at startup. The default of 30 s is appropriate for all deployments.
 
@@ -436,58 +461,60 @@ Values below 10 s are rejected at startup. The default of 30 s is appropriate fo
 
 ## Scenario Category Mapping
 
-CrowdSec scenario names are mapped to AbuseIPDB category IDs using ordered substring matching. Before matching, the scenario name is lowercased and the author prefix (everything up to and including the last `/`) is stripped.
+CrowdSec scenario names are mapped to AbuseIPDB category IDs by an ordered list of keyword rules. Before matching, the scenario name is lowercased and the author prefix (everything up to and including the last `/`) is stripped.
 
 **Matching logic:**
 1. Lowercase the full scenario name
 2. Strip the author prefix: `crowdsecurity/ssh-bf` → `ssh-bf`
-3. Test each pattern in priority order
+3. Test each rule in priority order. A pattern matches anywhere in the name; a whole word matches only when it stands alone between characters other than letters and digits
 4. The first match wins
-5. If no pattern matches, category 15 (Hacking) is used as the fallback
+5. If no rule matches, category 15 (Hacking) is used as the fallback
 
 For a manual decision from `cscli decisions add`, the scenario is the reason given with `-R`/`--reason`, so the same patterns apply to it: a reason such as `ssh brute force` maps to SSH and Brute-Force. Without a reason, cscli records `manual '<type>' from '<machine login>'`; the bouncer replaces that with `manual decision`, which matches no pattern and is reported with category 15. See [Data Sent to AbuseIPDB](../README.md#data-sent-to-abuseipdb).
 
 ### Complete Mapping Table
 
-| Priority | Pattern(s) | Categories | Names |
-|----------|-----------|------------|-------|
-| 1 | `ssh` | 22, 18 | SSH, Brute-Force |
-| 2 | `ftp` | 5, 18 | FTP Brute-Force, Brute-Force |
-| 3 | `sqli`, `sql-inj`, `sql_inj` | 16, 21 | SQL Injection, Web App Attack |
-| 4 | `xss` | 21 | Web App Attack |
-| 5 | `wordpress`, `wp-login`, `wp_login`, `drupal`, `joomla`, `magento`, `prestashop` | 18, 21 | Brute-Force, Web App Attack |
-| 6 | `ping`, `icmp` | 6 | Ping of Death |
-| 7 | `http-dos`, `http-flood`, `ddos`, `flood`, `-dos` | 4 | DDoS Attack |
-| 8 | `open-proxy`, `open_proxy`, `proxy`, `tor` | 9 | Open Proxy |
-| 9 | `crawl`, `bad-user-agent`, `bad_user_agent`, `robot`, `scraper`, `spider`, `w00tw00t` | 19 | Bad Web Bot |
-| 10 | `nmap`, `masscan`, `zmap`, `iptables` | 14 | Port Scan |
-| 11 | `appsec`, `vpatch` | 21 | Web App Attack |
-| 12 | `backdoor`, `rce`, `exploit`, `lfi`, `rfi`, `traversal`, `path-trav`, `log4`, `spring4`, `sensitive` | 21, 20 | Web App Attack, Exploited Host |
-| 13 | `cve` | 21, 20 | Web App Attack, Exploited Host |
-| 14 | `probing`, `scan`, `enum` | 14, 21 | Port Scan, Web App Attack |
-| 15 | `iot`, `mirai`, `telnet` | 23, 20 | IoT Targeted, Exploited Host |
-| 16 | `smtp`, `email-spam`, `email_spam`, `imap`, `pop3` | 11, 18 | Email Spam, Brute-Force |
-| 17 | `http-spam`, `web-spam`, `comment-spam`, `blog-spam`, `comment_spam` | 10, 12 | Web Spam, Blog Spam |
-| 18 | `phish` | 7 | Phishing |
-| 19 | `spoof` | 17 | Spoofing |
-| 20 | `vpn` | 13 | VPN IP |
-| 21 | `dns` | 1 | DNS Compromise |
-| 22 | `voip` | 8 | Fraud VoIP |
-| 23 | `fraud`, `card` | 3 | Fraud Orders |
-| 24 | `authelia` | 18 | Brute-Force |
-| 25 | `port` | 14 | Port Scan |
-| 26 | `http`, `web`, `nginx`, `apache`, `iis` | 21 | Web App Attack |
-| 27 | `brute`, `-bf`, `_bf`, `rdp`, `sip`, `vnc` | 18 | Brute-Force |
-| 28 | (fallback) | 15 | Hacking |
+| Priority | Pattern(s) | Whole word(s) | Categories | Names |
+|----------|-----------|---------------|------------|-------|
+| 1 | `ssh` | | 22, 18 | SSH, Brute-Force |
+| 2 | `ftp` | | 5, 18 | FTP Brute-Force, Brute-Force |
+| 3 | `sql-inj`, `sql_inj`, `sqlinj` | `sqli` | 16, 21 | SQL Injection, Web App Attack |
+| 4 | `xss` | | 21 | Web App Attack |
+| 5 | `wordpress`, `wp-login`, `wp_login`, `drupal`, `joomla`, `magento`, `prestashop` | | 18, 21 | Brute-Force, Web App Attack |
+| 6 | `icmp` | `ping` | 6 | Ping of Death |
+| 7 | `http-dos`, `http-flood`, `ddos`, `flood`, `-dos` | | 4 | DDoS Attack |
+| 8 | `open-proxy`, `open_proxy`, `proxy` | `tor` | 9 | Open Proxy |
+| 9 | `crawl`, `bad-user-agent`, `bad_user_agent`, `robot`, `scraper`, `scraping`, `spider`, `w00tw00t` | | 19 | Bad Web Bot |
+| 10 | `nmap`, `masscan`, `zmap`, `iptables` | | 14 | Port Scan |
+| 11 | `appsec`, `vpatch` | | 21 | Web App Attack |
+| 12 | `bruteforce`, `brute-force`, `brute_force`, `brute force`, `vpn-bf`, `vpn_bf` | | 18 | Brute-Force |
+| 13 | `backdoor`, `exploit`, `traversal`, `path-trav`, `log4`, `spring4`, `sensitive` | `rce`, `lfi`, `rfi` | 21, 20 | Web App Attack, Exploited Host |
+| 14 | `cve` | | 21, 20 | Web App Attack, Exploited Host |
+| 15 | `probing`, `scan`, `enum` | | 14, 21 | Port Scan, Web App Attack |
+| 16 | `mirai`, `telnet` | `iot` | 23, 20 | IoT Targeted, Exploited Host |
+| 17 | `smtp`, `email-spam`, `email_spam`, `imap`, `pop3` | | 11, 18 | Email Spam, Brute-Force |
+| 18 | `http-spam`, `web-spam`, `comment-spam`, `blog-spam`, `comment_spam` | | 10, 12 | Web Spam, Blog Spam |
+| 19 | `phish` | | 7 | Phishing |
+| 20 | `spoof` | | 17 | Spoofing |
+| 21 | | `vpn` | 13 | VPN IP |
+| 22 | `dns` | | 1 | DNS Compromise |
+| 23 | `voip` | | 8 | Fraud VoIP |
+| 24 | `fraud` | `card`, `cards`, `carding`, `creditcard` | 3 | Fraud Orders |
+| 25 | `authelia` | | 18 | Brute-Force |
+| 26 | | `port`, `ports` | 14 | Port Scan |
+| 27 | `http`, `web`, `nginx`, `apache`, `iis` | | 21 | Web App Attack |
+| 28 | `brute`, `-bf`, `_bf`, `vnc` | `rdp`, `xrdp`, `sip`, `pjsip`, `sipvicious` | 18 | Brute-Force |
+| 29 | (fallback) | | 15 | Hacking |
 
 **Ordering rationale for non-obvious priorities:**
 - `ping`/`icmp` (6) precedes `flood`/`ddos` (7) so that `ping-flood` matches Ping of Death rather than DDoS Attack.
-- Specific scanner tools `nmap`/`masscan`/`zmap`/`iptables` (10) precede generic `scan` (14) so that `iptables-scan-multi_ports` maps only to Port Scan.
-- `traversal`/`rce`/`exploit` (12) precede `probing`/`scan` (14) so that `path-traversal-probing` matches Exploited Host rather than Port Scan.
-- `http-spam`/`web-spam` (17) precede `http`/`web` (26) so that `http-spam` matches Web Spam rather than Web App Attack.
-- `http`/`nginx`/`apache` (26) precede `brute`/`-bf` (27) so that `nginx-bf` matches Web App Attack rather than Brute-Force.
+- Specific scanner tools `nmap`/`masscan`/`zmap`/`iptables` (10) precede generic `scan` (15) so that `iptables-scan-multi_ports` maps only to Port Scan.
+- Named brute force (12) precedes the exploit, VPN and web rules so that `fortinet-vpn-bruteforce`, `openvpn-bf` and `web-bruteforce` match Brute-Force. An address that attacks a VPN server is not a VPN exit.
+- `traversal`/`rce`/`exploit` (13) precede `probing`/`scan` (15) so that `path-traversal-probing` matches Exploited Host rather than Port Scan.
+- `http-spam`/`web-spam` (18) precede `http`/`web` (27) so that `http-spam` matches Web Spam rather than Web App Attack.
+- `http`/`nginx`/`apache` (27) precede `brute`/`-bf` (28) so that `nginx-bf` matches Web App Attack rather than Brute-Force.
 
-Note: Pattern matching uses substring search (`strings.Contains`), not anchored matching. A scenario containing `ssh` anywhere will match priority 1 before priority 27 (`brute`, `-bf`).
+Note: Patterns use substring search (`strings.Contains`), so a scenario containing `ssh` anywhere matches priority 1 before priority 28 (`brute`, `-bf`). Keywords that also occur inside unrelated words are matched as whole words: `rce` matches `netgear_rce` but not `resource`, `tor` matches `tor-exit-node` but not `qbittorrent`, and `port` matches `port_forwarding` but not `teleport`.
 
 ### AbuseIPDB Category Reference
 

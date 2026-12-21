@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/developingchet/cs-abuseipdb-bouncer/internal/decision"
 	"github.com/developingchet/cs-abuseipdb-bouncer/internal/metrics"
 	"github.com/developingchet/cs-abuseipdb-bouncer/internal/sink"
 	"github.com/developingchet/cs-abuseipdb-bouncer/internal/storage"
@@ -38,6 +39,20 @@ func dueRetries(t *testing.T, store storage.Store) []storage.RetryRecord {
 	return recs
 }
 
+// dueRetryJob queues rec as due and returns the job the retry worker submits
+// for it.
+func dueRetryJob(t *testing.T, store storage.Store, rec storage.RetryRecord) workerJob {
+	t.Helper()
+	require.NoError(t, store.RetryEnqueue(rec, time.Now().Add(-time.Second)))
+	return workerJob{
+		d:            &decision.Decision{Value: rec.IP, Scenario: rec.Scenario, Type: rec.Type},
+		isRetry:      true,
+		attempts:     rec.Attempts,
+		chargedOn:    rec.ChargedOn,
+		decisionKeys: rec.DecisionKeys,
+	}
+}
+
 func TestProcessJob_TransientFailure_QueuedWithAttempts(t *testing.T) {
 	store := storage.NewMemStore(100, time.Minute)
 	p := newOutcomePool(store, &errSink{err: errors.New("connection refused")})
@@ -55,7 +70,7 @@ func TestProcessJob_RetryCarriesAttempts(t *testing.T) {
 	store := storage.NewMemStore(100, time.Minute)
 	p := newOutcomePool(store, &errSink{err: errors.New("503")})
 
-	p.processJob(context.Background(), workerJob{d: makeDecision("203.0.113.11"), isRetry: true, attempts: 3})
+	p.processJob(context.Background(), dueRetryJob(t, store, storage.RetryRecord{IP: "203.0.113.11", Attempts: 3}))
 
 	recs := dueRetries(t, store)
 	require.Len(t, recs, 1)
@@ -67,7 +82,12 @@ func TestProcessJob_RetryExhausted_Dropped(t *testing.T) {
 	p := newOutcomePool(store, &errSink{err: errors.New("503")})
 	before := testutil.ToFloat64(metrics.DecisionsSkipped.WithLabelValues("retry_exhausted"))
 
-	p.processJob(context.Background(), workerJob{d: makeDecision("203.0.113.12"), isRetry: true, attempts: maxDeliveryAttempts - 1})
+	require.NoError(t, store.MarkDecisionsHandled(map[string]time.Time{"uuid:7b1c": time.Now().Add(time.Hour)}))
+
+	p.processJob(context.Background(), dueRetryJob(t, store, storage.RetryRecord{
+		IP: "203.0.113.12", Attempts: maxDeliveryAttempts - 1, DecisionKeys: []string{"uuid:7b1c"},
+	}))
+	assert.False(t, store.DecisionHandled("uuid:7b1c"), "an undelivered decision is reported after a restart")
 
 	assert.Empty(t, dueRetries(t, store))
 	assert.Equal(t, before+1, testutil.ToFloat64(metrics.DecisionsSkipped.WithLabelValues("retry_exhausted")))

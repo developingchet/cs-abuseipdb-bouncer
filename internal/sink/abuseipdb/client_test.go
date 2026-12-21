@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -48,6 +49,14 @@ func TestNewClient_Defaults(t *testing.T) {
 	assert.Equal(t, defaultInitialBackoff, c.initialBackoff)
 	require.NotNil(t, c.httpClient)
 	require.NotNil(t, c.httpClient.Transport)
+}
+
+func TestNewClient_UsesProxyFromEnvironment(t *testing.T) {
+	c := NewClient(ClientConfig{APIKey: "test-key"})
+	transport, ok := c.httpClient.Transport.(*http.Transport)
+	require.True(t, ok)
+	require.NotNil(t, transport.Proxy)
+	assert.Equal(t, reflect.ValueOf(http.ProxyFromEnvironment).Pointer(), reflect.ValueOf(transport.Proxy).Pointer())
 }
 
 func TestClient_NameAndClose(t *testing.T) {
@@ -300,7 +309,7 @@ func TestReport_UnexpectedStatus_Retries(t *testing.T) {
 
 func TestReportWithRetry_ZeroRetriesConfigured(t *testing.T) {
 	c := &Client{maxRetries: 0}
-	err := c.reportWithRetry(context.Background(), "203.0.113.42", "15", "comment")
+	err := c.reportWithRetry(context.Background(), "203.0.113.42", "15", "comment", "")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "all 0 attempts exhausted")
 }
@@ -354,7 +363,7 @@ func TestDoReport_InvalidURL(t *testing.T) {
 		ReportURL: "://bad-url",
 		CheckURL:  defaultCheckURL,
 	})
-	_, _, _, err := c.doReport(context.Background(), "203.0.113.42", "15", "test")
+	_, _, _, err := c.doReport(context.Background(), "203.0.113.42", "15", "test", "")
 	require.Error(t, err)
 }
 
@@ -599,6 +608,85 @@ func TestRequestBodyFormat(t *testing.T) {
 	assert.Equal(t, "1.2.3.4", vals.Get("ip"))
 	assert.NotEmpty(t, vals.Get("categories"))
 	assert.Contains(t, vals.Get("comment"), "http-probing")
+}
+
+func TestReportTimestamp(t *testing.T) {
+	now := time.Date(2026, 2, 17, 20, 30, 0, 0, time.UTC)
+	tests := []struct {
+		name       string
+		receivedAt time.Time
+		want       string
+	}{
+		{"not known", time.Time{}, ""},
+		{"an hour ago", now.Add(-time.Hour), "2026-02-17T19:30:00+00:00"},
+		{"another time zone", time.Date(2026, 2, 17, 15, 0, 0, 0, time.FixedZone("", -5*60*60)), "2026-02-17T20:00:00+00:00"},
+		{"in the future", now.Add(time.Second), ""},
+		{"at the age limit", now.Add(-maxTimestampAge), "2025-12-21T20:30:00+00:00"},
+		{"over the age limit", now.Add(-maxTimestampAge - time.Second), ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, reportTimestamp(tt.receivedAt, now))
+		})
+	}
+}
+
+func TestReport_TimestampOnlyForKnownReceiptTime(t *testing.T) {
+	var form url.Values
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.NoError(t, r.ParseForm())
+		form = r.PostForm
+		fmt.Fprint(w, `{"data":{}}`)
+	}))
+	defer srv.Close()
+	c := buildClient(srv.URL, srv.URL)
+
+	require.NoError(t, c.Report(context.Background(), &sink.Report{IP: "203.0.113.42", Scenario: "crowdsecurity/ssh-bf"}))
+	assert.False(t, form.Has("timestamp"))
+
+	receivedAt := time.Now().Add(-time.Hour).Truncate(time.Second)
+	require.NoError(t, c.Report(context.Background(), &sink.Report{IP: "203.0.113.42", Scenario: "crowdsecurity/ssh-bf", ReceivedAt: receivedAt}))
+	sent, err := time.Parse(time.RFC3339, form.Get("timestamp"))
+	require.NoError(t, err)
+	assert.True(t, sent.Equal(receivedAt), "sent %s, want %s", sent, receivedAt)
+}
+
+func TestReport_RefusedTimestampDoesNotLoseReport(t *testing.T) {
+	tests := []struct {
+		name      string
+		refuseAll bool
+		calls     int
+	}{
+		{"timestamp refused", false, 2},
+		{"report refused", true, 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				if tt.refuseAll || r.FormValue("timestamp") != "" {
+					w.WriteHeader(http.StatusUnprocessableEntity)
+					fmt.Fprint(w, `{"errors":[{"detail":"The timestamp must be a date before or equal to now."}]}`)
+					return
+				}
+				fmt.Fprint(w, `{"data":{}}`)
+			}))
+			defer srv.Close()
+
+			err := buildClient(srv.URL, srv.URL).Report(context.Background(), &sink.Report{
+				IP: "203.0.113.42", Scenario: "crowdsecurity/ssh-bf", ReceivedAt: time.Now().Add(-time.Hour),
+			})
+
+			assert.Equal(t, tt.calls, calls)
+			if tt.refuseAll {
+				var perm sink.ErrPermanent
+				require.ErrorAs(t, err, &perm)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
 }
 
 // TestReport_CommentFormat checks the comment does not include the author prefix.

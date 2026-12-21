@@ -115,7 +115,7 @@ Optional configuration (uncomment and adjust as needed):
 ```bash
 # ABUSEIPDB_DAILY_LIMIT=1000    # Match your subscription tier
 # ABUSEIPDB_PRECHECK=false      # Enable to skip whitelisted IPs
-# ABUSEIPDB_MIN_DURATION=0      # Set to 300 to skip test decisions
+# ABUSEIPDB_MIN_DURATION=0      # Set to 600 to skip 5-minute test bans
 # REPORT_DECISION_TYPES=        # Set to ban to report bans only (empty = all types)
 # COOLDOWN_DURATION=15m         # Per-IP cooldown window
 # LOG_LEVEL=info                # debug for verbose output
@@ -175,7 +175,7 @@ Expected output:
 
 ```text
 [+] Building X.Xs (8/8) FINISHED
- => [builder 1/8] FROM docker.io/library/golang:1.27.4-alpine@sha256:...
+ => [builder 1/8] FROM docker.io/library/golang:1.27.5-alpine@sha256:...
  => [builder 4/5] RUN go mod download
  => [builder 5/5] RUN CGO_ENABLED=0 ... go build -o /bouncer ./cmd/bouncer/
  => [stage-1 1/4] FROM gcr.io/distroless/static-debian12:nonroot
@@ -337,13 +337,23 @@ No other changes are needed -- the container includes standard CA certificates f
 
 ### Example 2: Self-Signed Certificate
 
-If your LAPI uses a self-signed certificate:
+If your LAPI uses a self-signed certificate or one from a private CA, give the bouncer that certificate or the CA bundle (PEM). This works with an API key as well as with mTLS:
 
 ```bash
 # .env
 CROWDSEC_LAPI_URL=https://crowdsec.local:8443
-TLS_SKIP_VERIFY=true
+CROWDSEC_LAPI_TLS_CA_CERT_PATH=/etc/crowdsec/ca.crt
 ```
+
+Mount the file in `docker-compose.yml`, readable by UID 65532:
+
+```yaml
+    volumes:
+      - bouncer-state:/data
+      - ./ca.crt:/etc/crowdsec/ca.crt:ro
+```
+
+The certificate must name the host in `CROWDSEC_LAPI_URL`. If you cannot get one that does, `TLS_SKIP_VERIFY=true` turns verification off. Use it only on a trusted private network: anyone on the path can then read the API key and change the decisions.
 
 ### Example 3: Remote LAPI on a Different Host
 
@@ -396,9 +406,9 @@ docker compose down --volumes
 docker exec crowdsec cscli bouncers delete abuseipdb-bouncer
 ```
 
-**Note on `--volumes`:** Only use `docker compose down --volumes` if you are sure the Compose project's volumes can safely be deleted. This removes the named volume that holds `state.db` (daily quota counts and per-IP cooldowns), and it also removes any *other* volumes declared in the same `docker-compose.yml`. If any other service shares this Compose project, check `docker volume ls` first. Without `--volumes`, the volume is kept and reused if you reinstall later.
+**Note on `--volumes`:** Only use `docker compose down --volumes` if you are sure the Compose project's volumes can safely be deleted. This removes the named volume that holds `state.db` (daily quota counts, per-IP cooldowns, the retry queue and the record of handled decisions), and it also removes any *other* volumes declared in the same `docker-compose.yml`. If any other service shares this Compose project, check `docker volume ls` first. Without `--volumes`, the volume is kept and reused if you reinstall later.
 
-**Reinstalling later:** If you kept the volume, repeat the installation from step 1 with a fresh API key (the old registration was revoked above); the bouncer reuses the existing quota and cooldown state. If you deleted the volume, simply reinstall — everything starts from zero.
+**Reinstalling later:** If you kept the volume, repeat the installation from step 1 with a fresh API key (the old registration was revoked above); the bouncer reuses the existing state. If you deleted the volume, simply reinstall: everything starts from zero, and decisions that are still active are reported again.
 
 **Reports are not retracted:** Uninstalling does not retract reports already sent to AbuseIPDB. Previously reported IPs remain in the AbuseIPDB database, and reports cannot be deleted after the fact. If the bouncer has reported your own infrastructure by mistake, see the [AbuseIPDB FAQ](https://www.abuseipdb.com/faq) for options such as whitelisting those IPs to prevent future reports.
 

@@ -150,7 +150,7 @@ func TestRun_RecordsLAPIPullForHealth(t *testing.T) {
 	require.Eventually(t, func() bool {
 		_, err := b.health.ready()
 		return err == nil
-	}, 3*time.Second, 20*time.Millisecond)
+	}, waitLimit, 20*time.Millisecond)
 	cancel()
 	require.NoError(t, <-errCh)
 }
@@ -168,13 +168,13 @@ func TestRun_DueRetriesAtStartupAreDelivered(t *testing.T) {
 	b, err := New(baseRunConfig(t, lapi.URL), []sink.Sink{rs})
 	require.NoError(t, err)
 	defer b.Close()
-	require.NoError(t, b.store.RetryEnqueue("203.0.113.77", "crowdsecurity/ssh-bf", time.Now().Add(-time.Minute), 1))
+	require.NoError(t, b.store.RetryEnqueue(storage.RetryRecord{IP: "203.0.113.77", Scenario: "crowdsecurity/ssh-bf", Attempts: 1}, time.Now().Add(-time.Minute)))
 
 	ctx, cancel := context.WithCancel(context.Background())
 	errCh := make(chan error, 1)
 	go func() { errCh <- b.Run(ctx) }()
 
-	require.Eventually(t, func() bool { return rs.Count() == 1 }, 3*time.Second, 20*time.Millisecond)
+	require.Eventually(t, func() bool { return rs.Count() == 1 }, waitLimit, 20*time.Millisecond)
 	cancel()
 	require.NoError(t, <-errCh)
 }
@@ -263,7 +263,7 @@ func TestRun_HappyPathReportsDecision(t *testing.T) {
 	defer lapi.Close()
 
 	cfg := baseRunConfig(t, lapi.URL)
-	cfg.LAPITimeout = 250 * time.Millisecond
+	cfg.LAPITimeout = 5 * time.Second
 	rs := &recordingSink{}
 	b, err := New(cfg, []sink.Sink{rs})
 	require.NoError(t, err)
@@ -273,13 +273,13 @@ func TestRun_HappyPathReportsDecision(t *testing.T) {
 	errCh := make(chan error, 1)
 	go func() { errCh <- b.Run(ctx) }()
 
-	require.Eventually(t, func() bool { return rs.Count() == 1 }, 3*time.Second, 20*time.Millisecond)
+	require.Eventually(t, func() bool { return rs.Count() == 1 }, waitLimit, 20*time.Millisecond)
 	cancel()
 	require.NoError(t, <-errCh)
 
 	gotUA, _ := lastUA.Load().(string)
 	assert.Equal(t, "cs-abuseipdb-bouncer/vtest", gotUA)
-	assert.Equal(t, 250*time.Millisecond, b.stream.APIClient.GetClient().Timeout)
+	assert.Equal(t, 5*time.Second, b.stream.APIClient.GetClient().Timeout)
 	assert.Equal(t, 1, rs.Count())
 }
 
@@ -362,11 +362,11 @@ func TestRun_NilStreamDataBranch(t *testing.T) {
 	go func() { errCh <- b.Run(ctx) }()
 
 	// Inject an explicit nil payload into the stream channel to cover the guard.
-	require.Eventually(t, func() bool { return streamCalls.Load() > 0 }, time.Second, 10*time.Millisecond)
+	require.Eventually(t, func() bool { return streamCalls.Load() > 0 }, waitLimit, 10*time.Millisecond)
 	require.NotNil(t, b.stream.Stream)
 	select {
 	case b.stream.Stream <- nil:
-	case <-time.After(time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("timed out injecting nil stream payload")
 	}
 
@@ -423,7 +423,7 @@ func TestRun_PushesUsageMetrics(t *testing.T) {
 	errCh := make(chan error, 1)
 	go func() { errCh <- b.Run(ctx) }()
 
-	require.Eventually(t, func() bool { return usageCalls.Load() > 0 }, 3*time.Second, 20*time.Millisecond)
+	require.Eventually(t, func() bool { return usageCalls.Load() > 0 }, waitLimit, 20*time.Millisecond)
 	cancel()
 	require.NoError(t, <-errCh)
 	assert.GreaterOrEqual(t, rs.Count(), 1)
@@ -474,8 +474,8 @@ func TestRun_UsageMetricsPushError_DoesNotCrash(t *testing.T) {
 	errCh := make(chan error, 1)
 	go func() { errCh <- b.Run(ctx) }()
 
-	require.Eventually(t, func() bool { return rs.Count() == 1 }, 2*time.Second, 20*time.Millisecond)
-	require.Eventually(t, func() bool { return usageCalls.Load() > 0 }, 2*time.Second, 20*time.Millisecond)
+	require.Eventually(t, func() bool { return rs.Count() == 1 }, waitLimit, 20*time.Millisecond)
+	require.Eventually(t, func() bool { return usageCalls.Load() > 0 }, waitLimit, 20*time.Millisecond)
 
 	cancel()
 	require.NoError(t, <-errCh)
@@ -634,31 +634,6 @@ func TestIsLoopbackAddr(t *testing.T) {
 	}
 }
 
-func TestProcessDecision_TelemetryAndRecordWarningsBranches(t *testing.T) {
-	store := &recordErrorStore{}
-	cfg := &config.Config{DailyLimit: 1000, CooldownDuration: time.Minute}
-	rs := &recordingSink{}
-	b := &Bouncer{
-		cfg:       cfg,
-		sinks:     []sink.Sink{rs},
-		filters:   buildFilters(cfg, store),
-		store:     store,
-		telemetry: telemetry.NewCounter(),
-	}
-
-	b.processDecision(
-		context.Background(),
-		strPtr("203.0.113.45"),
-		strPtr("crowdsec"),
-		strPtr("crowdsecurity/ssh-bf"),
-		strPtr("Ip"),
-		strPtr("1h"),
-		"add",
-	)
-	assert.Equal(t, 1, rs.Count())
-	assert.Equal(t, int64(1), b.telemetry.Processed())
-}
-
 func TestClose_LogsWarningBranches(t *testing.T) {
 	b := &Bouncer{
 		httpSrv: &http.Server{},
@@ -726,9 +701,14 @@ func (s *errorStore) CooldownRecord(string) error                               
 func (s *errorStore) CooldownPrune() error                                       { return errors.New("prune failed") }
 func (s *errorStore) CooldownConsume(string) (bool, error)                       { return true, nil }
 func (s *errorStore) Admit(string) (storage.Admission, error)                    { return storage.AdmitGranted, nil }
-func (s *errorStore) RetryEnqueue(string, string, time.Time, int) error          { return nil }
+func (s *errorStore) DecisionHandled(string) bool                                { return false }
+func (s *errorStore) MarkDecisionsHandled(map[string]time.Time) error            { return nil }
+func (s *errorStore) DecisionPrune() error                                       { return errors.New("prune failed") }
+func (s *errorStore) RetryEnqueue(storage.RetryRecord, time.Time) error          { return nil }
 func (s *errorStore) RetryDequeue(time.Time, int) ([]storage.RetryRecord, error) { return nil, nil }
 func (s *errorStore) RetryDelete(string) error                                   { return nil }
+func (s *errorStore) RetryDue(string, time.Time) bool                            { return true }
+func (s *errorStore) RetryDrop(string) error                                     { return nil }
 func (s *errorStore) RetryCount() (int, error)                                   { return 0, nil }
 func (s *errorStore) RetryPrune(time.Time) error                                 { return nil }
 func (s *errorStore) DBPath() string                                             { return "" }
@@ -743,27 +723,3 @@ func (s *closeErrSink) Close() error                               { return erro
 func osWriteFile(path string, b []byte) error {
 	return os.WriteFile(path, b, 0o600)
 }
-
-type recordErrorStore struct{}
-
-func (s *recordErrorStore) QuotaAllow() bool                                  { return true }
-func (s *recordErrorStore) QuotaCount() int                                   { return 0 }
-func (s *recordErrorStore) QuotaLimit() int                                   { return 1000 }
-func (s *recordErrorStore) QuotaRemaining() int                               { return 999 }
-func (s *recordErrorStore) QuotaRelease() error                               { return nil }
-func (s *recordErrorStore) QuotaRecord() error                                { return errors.New("quota record failed") }
-func (s *recordErrorStore) QuotaConsume() (bool, error)                       { return true, nil }
-func (s *recordErrorStore) CooldownAllow(string) bool                         { return true }
-func (s *recordErrorStore) CooldownRecord(string) error                       { return errors.New("cooldown record failed") }
-func (s *recordErrorStore) CooldownPrune() error                              { return nil }
-func (s *recordErrorStore) CooldownConsume(string) (bool, error)              { return true, nil }
-func (s *recordErrorStore) Admit(string) (storage.Admission, error)           { return storage.AdmitGranted, nil }
-func (s *recordErrorStore) RetryEnqueue(string, string, time.Time, int) error { return nil }
-func (s *recordErrorStore) RetryDequeue(time.Time, int) ([]storage.RetryRecord, error) {
-	return nil, nil
-}
-func (s *recordErrorStore) RetryDelete(string) error   { return nil }
-func (s *recordErrorStore) RetryCount() (int, error)   { return 0, nil }
-func (s *recordErrorStore) RetryPrune(time.Time) error { return nil }
-func (s *recordErrorStore) DBPath() string             { return "" }
-func (s *recordErrorStore) Close() error               { return nil }

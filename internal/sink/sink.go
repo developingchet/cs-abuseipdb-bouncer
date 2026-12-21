@@ -11,6 +11,10 @@ type Report struct {
 	DecisionID int64
 	Scenario   string
 	Duration   time.Duration
+	// ReceivedAt is when the decision was first received, set on a report that
+	// is sent later from the retry queue. It is zero for a report sent at once
+	// and when the time is not known.
+	ReceivedAt time.Time
 }
 
 // Sink receives filtered decisions and reports them to an external service.

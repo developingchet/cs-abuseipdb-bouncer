@@ -13,7 +13,7 @@ body:
     attributes:
       label: Bouncer version
       description: The output of `docker exec abuseipdb-bouncer /usr/local/bin/bouncer version`, the image tag, or the git tag or commit you built from.
-      placeholder: v2.6.0
+      placeholder: v2.7.0
     validations:
       required: true
   - type: dropdown

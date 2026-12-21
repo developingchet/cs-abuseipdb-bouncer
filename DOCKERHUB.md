@@ -9,7 +9,7 @@ A production-ready, security-hardened CrowdSec bouncer that reports malicious IP
 | Feature | Detail |
 |---------|--------|
 | **Concurrent Worker Pool** | A configurable pool of goroutines sends reports to AbuseIPDB in parallel. High-frequency ban waves no longer stall the main event loop. Backpressure is handled via a bounded channel; overflow is counted in the `buffer_full` filter metric. Failed reports (network errors, 5xx and other unexpected statuses, 401, 429) are persisted and retried, honouring AbuseIPDB's `Retry-After` header. |
-| **ACID State** | Per-IP cooldown and daily quota are stored in a [bbolt](https://github.com/etcd-io/bbolt) embedded database (`state.db`). Quota and cooldown checks execute as single atomic transactions — no TOCTOU races, crash-consistent, survives container restarts. |
+| **ACID State** | Per-IP cooldown, daily quota, retry queue and the decisions already handled are stored in a [bbolt](https://github.com/etcd-io/bbolt) embedded database (`state.db`), so a restart does not report active decisions again. Quota and cooldown checks execute as single atomic transactions with no TOCTOU races, crash-consistent, survives container restarts. |
 | **Prometheus Metrics** | Eleven metrics are exported on `GET /metrics` (port 9090 by default): decisions processed, reports sent, decisions skipped (by filter), API errors (by type), daily quota remaining, `state.db` file size, retry-queue size / enqueues / attempts, and last-successful LAPI pull / AbuseIPDB report timestamps. Ready for Grafana / Alertmanager. |
 | **Honest Health Checks** | `/healthz` and `/readyz` reflect the last successful LAPI pull and AbuseIPDB call. The Docker `HEALTHCHECK` queries them over HTTP — it never touches `state.db` and never spends API quota. |
 | **Distroless Security** | The runtime image is `gcr.io/distroless/static-debian12:nonroot`. No shell, no package manager, no libc. Runs as UID 65532 with zero Linux capabilities and a read-only filesystem. Seccomp syscall allowlist applied by default in the provided `docker-compose.yml`. |
@@ -77,18 +77,19 @@ Get your LAPI key: `docker exec crowdsec cscli bouncers add abuseipdb-bouncer`
 | `CONFIG_FILE` | _(none)_ | Optional path to a YAML config file (alternative / supplement to env vars). |
 | `ABUSEIPDB_DAILY_LIMIT` | `1000` | Daily report quota (free=1000, webmaster=3000, premium=50000). |
 | `ABUSEIPDB_PRECHECK` | `false` | Pre-check each IP with `/check` before reporting (skips whitelisted IPs and returns their daily quota unit; the cooldown still applies). Uses one call from the separate `/check` daily quota per decision. |
-| `ABUSEIPDB_MIN_DURATION` | `0` | Skip shorter decisions: whole seconds or a duration (`300` or `5m` ignores 5-minute test bans). |
+| `ABUSEIPDB_MIN_DURATION` | `0` | Skip shorter decisions: whole seconds or a duration (`600` or `10m` ignores 5-minute test bans). |
 | `IP_WHITELIST` | _(none)_ | Comma-separated IPs/CIDRs to skip reporting (e.g. `203.0.113.0/24,2001:db8::/32`). |
 | `REPORT_DECISION_TYPES` | _(all)_ | Comma-separated decision types to report, e.g. `ban` or `ban,captcha`. Other types are skipped (`filter="decision_type"`). Empty or `*` reports every type. |
 | `COOLDOWN_DURATION` | `15m` | Per-IP cooldown matching AbuseIPDB's deduplication window. |
 | `POLL_INTERVAL` | `10s` | LAPI decision stream polling frequency (minimum: 2s). The bundled docker-compose.yml sets `30s` when unset. |
 | `LAPI_TIMEOUT` | `10s` | HTTP timeout for LAPI requests (minimum: 200ms). |
+| `HTTPS_PROXY`, `NO_PROXY` | _(none)_ | Standard proxy variables for the AbuseIPDB requests, for hosts without direct internet access. |
 | `LOG_LEVEL` | `info` | `trace`, `debug`, `info`, `warn`, or `error`. |
 | `LOG_FORMAT` | `json` | `json` (structured, for SIEM) or `text` (human-readable). |
-| `TLS_SKIP_VERIFY` | `false` | Skip TLS verification — only for self-signed LAPI certificates. |
+| `TLS_SKIP_VERIFY` | `false` | Skip verification of the LAPI certificate. For a self-signed certificate, set `CROWDSEC_LAPI_TLS_CA_CERT_PATH` instead; it also works with an API key. |
 | `WORKER_COUNT` | `4` | Number of goroutines that concurrently send reports to AbuseIPDB (range: 1–64). |
 | `WORKER_BUFFER` | `256` | Size of the in-memory job queue between the event loop and workers (range: 1–10000). |
-| `JANITOR_INTERVAL` | `5m` | How often the background janitor prunes expired cooldown and stale retry entries and refreshes the DB size, retry-queue and quota gauges (minimum: 30s). |
+| `JANITOR_INTERVAL` | `5m` | How often the background janitor prunes expired cooldowns, ended decisions and stale retry entries and refreshes the DB size, retry-queue and quota gauges (minimum: 30s). |
 | `RETRY_CHECK_INTERVAL` | `30s` | How often to check the retry queue for failed / rate-limited decisions ready to resend (minimum: 10s). |
 | `USAGE_METRICS_ENABLED` | `true` | Enable/disable periodic LAPI telemetry push (`POST /v1/usage-metrics`). |
 | `USAGE_METRICS_INTERVAL` | `30m` | Interval for LAPI telemetry push (minimum: 10m). |
@@ -97,7 +98,7 @@ Get your LAPI key: `docker exec crowdsec cscli bouncers add abuseipdb-bouncer`
 
 ## Data Sent to AbuseIPDB
 
-Each report carries only the IP address, its categories and the comment `CrowdSec detection | scenario: <scenario>`; AbuseIPDB shows it publicly on the address's page. Every decision type is reported unless `REPORT_DECISION_TYPES` lists the types to report. For a manual `cscli decisions add`, the scenario is the `-R`/`--reason` text, so keep host names and user names out of it; without a reason, cscli's default `manual '<type>' from '<machine login>'` is reported as `manual decision`, so the machine login is never published. Details: [Data Sent to AbuseIPDB](https://github.com/developingchet/cs-abuseipdb-bouncer#data-sent-to-abuseipdb).
+Each report carries only the IP address, its categories and the comment `CrowdSec detection | scenario: <scenario>`, and a report delivered later from the retry queue also the time the decision was received; AbuseIPDB shows it publicly on the address's page. Every decision type is reported unless `REPORT_DECISION_TYPES` lists the types to report. For a manual `cscli decisions add`, the scenario is the `-R`/`--reason` text, so keep host names and user names out of it; without a reason, cscli's default `manual '<type>' from '<machine login>'` is reported as `manual decision`, so the machine login is never published. Details: [Data Sent to AbuseIPDB](https://github.com/developingchet/cs-abuseipdb-bouncer#data-sent-to-abuseipdb).
 
 ---
 

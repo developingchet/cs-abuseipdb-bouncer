@@ -113,6 +113,7 @@ All outbound connections enforce TLS 1.2 as the minimum version:
 
 ```go
 transport := &http.Transport{
+    Proxy: http.ProxyFromEnvironment,
     TLSClientConfig: &tls.Config{
         MinVersion: tls.VersionTLS12,
     },
@@ -192,6 +193,19 @@ Impossible-travel scenarios detect account compromise by correlating authenticat
 
 Community blocklist (CAPI) IPs are already globally aggregated by CrowdSec. Re-reporting them to AbuseIPDB is redundant and wastes daily quota. Only locally-detected decisions (`crowdsec` origin from scenario matching) and manual decisions (`cscli` origin) are eligible.
 
+An address can have both. By default the LAPI stream sends only the longest decision per address, whatever its origin, so a 4-hour ban from a local scenario would be hidden behind a blocklist entry that has several days left. The bouncer therefore requests the stream with `dedup=false` and applies the origin filter itself. go-cs-bouncer has no option for the parameter, so `fullStreamTransport` (`internal/bouncer/lapi.go`) adds it to the stream requests, and only to those. An LAPI that does not know the parameter ignores it, and local detections of listed addresses stay hidden there.
+
+### Several Decisions for One Address
+
+With `dedup=false` one poll can bring several eligible decisions for the same address, and the first poll after a start often does. The cooldown would hold all but one of them back, but each would first take a slot in the job queue, and with a full queue other addresses would lose theirs. `handleStreamBatch` therefore groups the decisions that pass the filters by canonical address and submits one job per address.
+
+The report can describe only one of them. `describesBetter` (`internal/bouncer/pool.go`) selects it:
+
+1. A detection (`crowdsec`) goes before a manual decision (`cscli`). Its scenario names the attack and maps to matching categories, while a manual reason is free text and usually falls back to category 15.
+2. Among decisions of the same origin, the one that ends last is used. That is also the one the LAPI selects when it sends a single decision per address. When they end at the same time, the first in the batch is used.
+
+The job carries the others along, and all of them share the outcome: they are recorded as handled together, or not at all. The decisions the report does not describe are counted under the `cooldown` skip reason.
+
 ### Manual Decision Reasons
 
 For a `cscli` decision the scenario is the operator's `-R`/`--reason` text, and AbuseIPDB publishes it in the report comment. When no reason is given, cscli records `manual '<type>' from '<machine login>'`, and the login can identify the host. `decision.PublicScenario` replaces a `cscli` reason of exactly that form with `manual decision`; a reason the operator wrote is passed through unchanged.
@@ -239,14 +253,16 @@ type workerPool struct {
     sinks   []sink.Sink
     counter *telemetry.Counter // usage-metrics counter (nil when USAGE_METRICS_ENABLED=false)
     health  *healthState       // liveness signals for /healthz and /readyz
+
+    retrying sync.Map          // IPs of retries submitted but not finished
 }
 ```
 
-**Submission** is non-blocking. If the channel is full, the job is dropped and `DecisionsSkipped.WithLabelValues("buffer_full")` is incremented. This prevents the event loop from ever blocking on the pool, at the cost of dropping decisions during traffic spikes. The buffer size (`WORKER_BUFFER`, default 256) should be set to match the expected burst depth.
+**Submission** is non-blocking. If the channel is full, a new decision is dropped and `DecisionsSkipped.WithLabelValues("buffer_full")` is incremented. This prevents the event loop from ever blocking on the pool, at the cost of dropping decisions during traffic spikes. The buffer size (`WORKER_BUFFER`, default 256) should be set to match the expected burst depth. A retry is submitted with `submitRetry` instead: when the channel is full it simply stays in the store.
 
 **Startup ordering:** the pool is created before the retry worker starts, because the retry worker flushes due entries immediately (the crash-recovery case) and submits them to the pool.
 
-**Shutdown** is ordered: `Run` cancels its context, waits for the retry worker (the only other goroutine that calls `submit`) to exit, and only then calls `pool.stop()`, which closes `jobCh` and waits for workers to drain. Closing the channel while a producer could still send would panic. Reports interrupted by the cancelled context are persisted to the retry queue rather than lost.
+**Shutdown** is ordered: `Run` cancels its context, waits for the retry worker (the only other goroutine that submits jobs) to exit, and only then calls `pool.stop()`, which closes `jobCh` and waits for workers to drain. Closing the channel while a producer could still send would panic. Reports interrupted by the cancelled context are persisted to the retry queue rather than lost.
 
 **Outcome handling** (per report, in `workerPool.reportTo`):
 
@@ -296,13 +312,13 @@ There is deliberately no active health probe on the interface: for AbuseIPDB any
 
 AbuseIPDB is the first and only implementation. The interface exists to support future reporters (Slack alerts, webhook POST, MISP feed, custom SIEM) without modifying the bouncer's event loop.
 
-Sinks own their own category mapping. The `Report` struct carries only `IP`, `DecisionID`, `Scenario`, and `Duration` -- the AbuseIPDB sink translates `Scenario` to category IDs internally. A hypothetical Slack sink would format a different message from the same input.
+Sinks own their own category mapping. The `Report` struct carries only `IP`, `DecisionID`, `Scenario`, `Duration` and, for a queued report, `ReceivedAt` -- the AbuseIPDB sink translates `Scenario` to category IDs internally. A hypothetical Slack sink would format a different message from the same input.
 
 ---
 
 ## State Management
 
-State is stored in a single `state.db` file using [bbolt](https://github.com/etcd-io/bbolt), an embedded ACID key-value store. The database contains three buckets.
+State is stored in a single `state.db` file using [bbolt](https://github.com/etcd-io/bbolt), an embedded ACID key-value store. The database contains four buckets. A database from an earlier version is opened as it is, and buckets it lacks are created.
 
 ### Daily Quota Counter (`quota` bucket)
 
@@ -334,16 +350,40 @@ This atomic check-and-set eliminates the TOCTOU race present in the earlier sepa
 **Value:** JSON-encoded struct
 
 ```json
-{"ip": "203.0.113.42", "scenario": "crowdsecurity/ssh-bf", "retry_after": 1739837130, "attempts": 1}
+{"ip": "203.0.113.42", "scenario": "crowdsecurity/ssh-bf", "type": "ban", "received_at": 1739837070, "retry_after": 1739837130, "attempts": 1, "charged_on": "2026-02-17", "decisions": ["uuid:7b1c4b0e-64a1-4d39-9f2e-0c4c1d1f0a77"]}
 ```
 
-`ip` keeps the original value for the AbuseIPDB call, `retry_after` is the Unix time the entry becomes due, and `attempts` counts the delivery attempts already made. Enqueuing an IP that is already queued replaces its entry. The retry worker dequeues due entries every `RETRY_CHECK_INTERVAL` (and once at startup) and resubmits them to the worker pool.
+`ip` keeps the original value for the AbuseIPDB call, `retry_after` is the Unix time the entry becomes due, and `attempts` counts the delivery attempts already made. `type` is the decision type, `received_at` the Unix time the decision was first received, `charged_on` the UTC day whose quota paid for the report, and `decisions` the keys, in the `handled` bucket, of the decisions the report covers. Versions up to v2.6.0 did not write these four fields; an entry without them is still delivered. Enqueuing an IP that is already queued replaces its entry.
+
+The retry worker submits due entries to the worker pool every `RETRY_CHECK_INTERVAL` and once at startup. An entry stays in the bucket until a worker knows its outcome, so a full channel, a crash or a kill does not lose it; in return, a crash between the report and the delete can send one report twice. The pool remembers which entries it is working on, so a slow report is not submitted again at the next check.
+
+- **Before submission** the entry passes the private-range, `REPORT_DECISION_TYPES` and `IP_WHITELIST` filters again, because the configuration can have changed since it was queued and AbuseIPDB reports cannot be deleted. An entry without `type` skips the type filter: it passed the filter when it was queued.
+- **In the worker** `admitRetry` checks that the entry is still queued and due, since a newer decision for the IP may have been reported meanwhile. If the quota unit was charged on an earlier day, or on an unknown one, it takes a unit from today's quota; when none is left, the entry is moved to the next UTC midnight. The cooldown is not checked, as it was set for this very report.
+- **Before sending** the worker writes the entry back with the new attempt counted and `retry_after` moved 5 minutes ahead (`retryLease`, longer than any send takes). If that write fails, nothing is sent. Without this rule a `state.db` that can be read but not written, for example on a full volume, would leave the entry due, and the same report would go out at every check. The write also bounds repeats after a crash: an entry whose outcome was never recorded is due again after the lease, and is dropped once its attempts are used up.
+- **After the report** the cooldown starts again when the report was accepted or refused as a duplicate, because the one from the first attempt can have expired by then and a new decision would be reported right behind the retry. A delivered or refused entry is deleted, also when it was a new decision for the same IP that was reported. An entry given up after six attempts, dropped by a filter or more than 24 hours overdue is removed together with its `handled` records. A decision among them that is still active at the next start is treated as a new one.
+
+New decisions follow the same rule: `Admit` writes the cooldown and the quota count in one transaction before the report is sent, and an error there means that nothing is sent. The `handled` record is written after the report. If that write fails, the cooldown still holds the decision back, and only a restart after the cooldown can report it again.
+
+### Handled Decisions (`handled` bucket)
+
+**Key:** `uuid:<uuid>` when the LAPI sends a UUID, otherwise `id:<id>:<ip>`
+**Value:** big-endian int64 Unix timestamp of the decision's end (8 bytes)
+
+On the first poll after a start the LAPI sends every active decision, not only the new ones. The cooldown is much shorter than a typical ban, so it cannot tell that a 4-hour ban was already reported before the restart. A worker therefore records each decision once nothing more has to be sent for it:
+
+- the report was accepted, or refused as a duplicate, as whitelisted or as invalid
+- the report was written to the retry queue, which delivers it from there
+- the decision was held back by the cooldown, because its IP has just been reported
+
+When one report covers several decisions, they are recorded in a single transaction. `handleStreamBatch` skips recorded decisions with the `already_handled` skip reason. A decision dropped for the daily quota or a full worker queue is not recorded, so a restart gives it another chance. A new decision for the same IP has a new identity and is reported once the cooldown has expired. The ID alone would not be a safe key: a recreated LAPI database counts from 1 again, so the IP is part of it.
+
+An entry is only needed while the LAPI can still send the decision, so the janitor deletes it once the decision has ended. At most 100,000 entries are kept (`maxHandledDecisions`); beyond that, the decisions that end first are forgotten.
 
 ### Cooldown Pruning (Janitor)
 
 `internal/bouncer/janitor.go` runs a background goroutine on a configurable tick (`JANITOR_INTERVAL`, default 5 minutes):
 
-1. **Prune:** `store.CooldownPrune()` deletes all cooldown entries whose expiry timestamp is in the past. This bounds the growth of `state.db` to the number of unique IPs seen within the cooldown window. `store.RetryPrune()` removes retry entries that became due more than 24 hours ago.
+1. **Prune:** `store.CooldownPrune()` deletes all cooldown entries whose expiry timestamp is in the past. This bounds the growth of `state.db` to the number of unique IPs seen within the cooldown window. `store.DecisionPrune()` removes handled decisions that have ended. `store.RetryPrune()` removes retry entries that became due more than 24 hours ago; `Run` also calls it once at startup, before the first retry is submitted.
 2. **DB size metric:** `os.Stat(store.DBPath()).Size()` is written to the `cs_abuseipdb_bbolt_db_size_bytes` Prometheus gauge. This metric is useful for detecting unexpected growth (e.g. a misconfigured cooldown of 0 seconds generating millions of entries).
 3. **Queue and quota gauges:** `cs_abuseipdb_retry_queue_size` and `cs_abuseipdb_quota_remaining` are refreshed from the store.
 
@@ -378,8 +418,9 @@ flowchart TD
 Key decisions (checked against https://docs.abuseipdb.com/):
 - AbuseIPDB rejects a repeat report of the same IP within 15 minutes with **429**, not 422. It is recognised by its message and dropped: resending cannot succeed.
 - 422 is AbuseIPDB's validation error (bad IP, bad categories). It is a real failure and is logged at error level, not counted as a sent report.
+- The optional `timestamp` field dates a report. It is sent only for reports from the retry queue, which can be hours late, with the time the decision was first received. It is left out when that time is unknown (entries queued by v2.6.0 or earlier), in the future, or more than 58 days ago, because AbuseIPDB accepts only the last two months. If AbuseIPDB still answers 422, for example because the host clock runs ahead, the report is sent once more without the field, since a wrong date must not lose it. New decisions carry no timestamp: the LAPI sends only the time a decision has left, not when it was made, so the first start reports the bans that are already active with the current time.
 - For other 429s the wait comes from the `Retry-After` header (seconds), falling back to `X-RateLimit-Reset` (epoch of the daily reset), then an "in N seconds" hint in the body, then 60 s; capped at 24 h. The client never sleeps on 429 — the worker pool persists the decision to the retry queue.
-- 401 is not retried in-line, but the pool queues the decision with backoff: once the key is fixed and the container restarted, queued reports are delivered. The sixth attempt is the last (about half an hour of backoff), so a key fixed later loses those decisions.
+- 401 is not retried in-line, but the pool queues the decision with backoff: once the key is fixed and the container restarted, queued reports are delivered. The sixth attempt is the last (about half an hour of backoff), so when the key is fixed later, only the decisions that are still active at the restart are reported.
 - Network errors, 5xx responses and any other unexpected status retry in-line with a doubling backoff (5 s, 10 s); if all three attempts fail, the pool queues the decision.
 
 ---
@@ -438,7 +479,7 @@ Every release pipeline runs `aquasecurity/trivy-action` against the linux/amd64 
 All packages have `_test.go` files with table-driven tests. External dependencies are mocked:
 
 - **AbuseIPDB API:** `httptest.NewServer` in `client_test.go` -- no real API calls in tests
-- **CrowdSec LAPI:** `bouncer_test.go` calls `processDecision` directly with typed arguments. `runtime_test.go` builds a real `StreamBouncer` and runs `Run` against an `httptest.NewServer` fake LAPI
+- **CrowdSec LAPI:** `bouncer_test.go` passes stream batches to `handleStreamBatch`, with a real worker pool behind it. `runtime_test.go` builds a real `StreamBouncer` and runs `Run` against an `httptest.NewServer` fake LAPI
 - **Filesystem:** `t.TempDir()` provides isolated, automatically-cleaned directories for bbolt tests
 
 ### Concurrency Tests

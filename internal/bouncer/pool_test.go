@@ -307,10 +307,10 @@ type retryEnqueueStore struct {
 	enqueued []string
 }
 
-func (s *retryEnqueueStore) RetryEnqueue(ip, _ string, _ time.Time, _ int) error {
+func (s *retryEnqueueStore) RetryEnqueue(rec storage.RetryRecord, _ time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.enqueued = append(s.enqueued, ip)
+	s.enqueued = append(s.enqueued, rec.IP)
 	return nil
 }
 
@@ -343,8 +343,12 @@ func TestWorkerPool_RateLimit_EnqueuesRetry(t *testing.T) {
 }
 
 func TestWorkerPool_RetryJob_SkipsCooldownQuota(t *testing.T) {
-	// Store with exhausted quota — a normal job would be blocked.
+	// Store with exhausted quota and an active cooldown: a normal job would be
+	// blocked.
 	store := storage.NewMemStore(0, time.Hour)
+	if err := store.CooldownRecord("203.0.113.42"); err != nil {
+		t.Fatalf("CooldownRecord: %v", err)
+	}
 	cs := &countingSink{}
 
 	pool := &workerPool{
@@ -352,8 +356,10 @@ func TestWorkerPool_RetryJob_SkipsCooldownQuota(t *testing.T) {
 		sinks: []sink.Sink{cs},
 	}
 
-	// isRetry=true skips quota/cooldown gates.
-	pool.processJob(context.Background(), workerJob{d: makeDecision("203.0.113.42"), isRetry: true})
+	// The first attempt was charged today, so the retry passes both gates.
+	pool.processJob(context.Background(), dueRetryJob(t, store, storage.RetryRecord{
+		IP: "203.0.113.42", Attempts: 1, ChargedOn: storage.QuotaDate(time.Now()),
+	}))
 
 	if got := cs.count(); got != 1 {
 		t.Errorf("expected 1 report for retry job (skips quota), got %d", got)
@@ -362,7 +368,7 @@ func TestWorkerPool_RetryJob_SkipsCooldownQuota(t *testing.T) {
 
 type retryEnqueueErrStore struct{ *storage.MemStore }
 
-func (s *retryEnqueueErrStore) RetryEnqueue(string, string, time.Time, int) error {
+func (s *retryEnqueueErrStore) RetryEnqueue(storage.RetryRecord, time.Time) error {
 	return errors.New("enqueue failed")
 }
 
@@ -390,10 +396,11 @@ func TestWorkerPool_RetryJob_OnRateLimit_ReEnqueues(t *testing.T) {
 	}
 
 	// A retry job that gets rate-limited again must re-enqueue.
-	pool.processJob(context.Background(), workerJob{d: makeDecision("203.0.113.42"), isRetry: true})
+	pool.processJob(context.Background(), dueRetryJob(t, base, storage.RetryRecord{IP: "203.0.113.42", Attempts: 1}))
 
+	// One write records the attempt, one the new retry time.
 	ips := store.enqueuedIPs()
-	if len(ips) != 1 {
-		t.Fatalf("expected 1 re-enqueued retry, got %d", len(ips))
+	if len(ips) != 2 {
+		t.Fatalf("expected 2 writes of the queued retry, got %d", len(ips))
 	}
 }

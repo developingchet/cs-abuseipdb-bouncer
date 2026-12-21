@@ -149,7 +149,7 @@ docker compose up -d --force-recreate abuseipdb-bouncer
 docker logs -f abuseipdb-bouncer
 ```
 
-Look for `"message":"decision filtered (pre-queue)"` and `"decision filtered (cooldown|quota)"` log lines. The `filter` field (and the `filter` label on `cs_abuseipdb_decisions_skipped_total`) identifies which step rejected the decision:
+Look for `"message":"decision filtered (pre-queue)"` and `"decision filtered (cooldown|quota|already handled)"` log lines. The `filter` field (and the `filter` label on `cs_abuseipdb_decisions_skipped_total`) identifies which step rejected the decision:
 
 | filter | Cause | Fix |
 |--------|-------|-----|
@@ -163,15 +163,17 @@ Look for `"message":"decision filtered (pre-queue)"` and `"decision filtered (co
 | `decision_type` | Decision type (`captcha`, `throttle`…) is not listed in `REPORT_DECISION_TYPES` | Expected -- add the type to `REPORT_DECISION_TYPES`, or unset it, to report it |
 | `whitelist` | IP is in `IP_WHITELIST` | Expected — trusted range you configured |
 | `abuseipdb_whitelisted` | AbuseIPDB's `/check` lists the IP as whitelisted (`ABUSEIPDB_PRECHECK=true`) | Expected — the report is not sent |
-| `min_duration` | Decision duration is below ABUSEIPDB_MIN_DURATION | Lower or disable ABUSEIPDB_MIN_DURATION |
+| `min_duration` | The time the decision has left is below ABUSEIPDB_MIN_DURATION | Lower or disable ABUSEIPDB_MIN_DURATION; see [how the length is judged](CONFIGURATION.md#abuseipdb_min_duration) |
 | `quota` | Daily limit reached | Wait for UTC midnight reset or increase ABUSEIPDB_DAILY_LIMIT |
-| `cooldown` | IP was reported within the cooldown window | Normal -- prevents duplicate reports |
+| `cooldown` | IP was reported within the cooldown window, or the report for another decision of the same poll covers this one | Normal -- prevents duplicate reports |
+| `already_handled` | The decision was reported, or settled in another way, before a restart | Normal -- the LAPI sends every active decision again when the bouncer starts |
 | `duplicate` | AbuseIPDB rejected a repeat report within its 15-minute window | Normal; keep `COOLDOWN_DURATION` ≥ 15m to avoid the wasted call |
 | `rejected` | AbuseIPDB returned 422 (invalid parameters) | Check the `detail` in the error log line |
 | `retry_exhausted` | Report failed 6 times in a row | Check AbuseIPDB reachability / API key |
 | `buffer_full` | Worker queue full during a burst | Increase `WORKER_BUFFER` or `WORKER_COUNT` |
-| `retry_buffer_full` | Worker queue full when the retry worker resubmitted a due decision; the decision is lost (also counted under `buffer_full`) | Increase `WORKER_BUFFER` or `WORKER_COUNT` |
 | `retry_enqueue_failed` | A failed or rate-limited report could not be written to the retry queue in `state.db`; the decision is lost | Check the error log line (`failed to enqueue retry -- decision lost`) and the `/data` volume |
+
+Queued retries pass the `private_ip`, `decision_type` and `whitelist` filters again before they are sent. One that is rejected there is logged as `"message":"queued decision dropped"` and counted under the same label.
 
 ### Decisions are within the cooldown window
 
@@ -190,7 +192,7 @@ If an IP is being repeatedly detected, the first detection is reported and subse
 {"level":"error","error":"unauthorized: upstream rejected the API key (401)","sink":"abuseipdb","ip":"203.0.113.42","message":"report failed"}
 ```
 
-After 5 consecutive failures `/healthz` reports unhealthy. Affected decisions are kept in the retry queue (up to 6 attempts with backoff), so reports resume once the key is fixed and the container restarted. The sixth attempt is the last (about half an hour of backoff); after that the decision is dropped as `retry_exhausted`.
+After 5 consecutive failures `/healthz` reports unhealthy. Affected decisions are kept in the retry queue (up to 6 attempts with backoff), so reports resume once the key is fixed and the container restarted. The sixth attempt is the last (about half an hour of backoff); after that the decision is dropped as `retry_exhausted`, and reported only if it is still active when the bouncer is restarted.
 
 **Cause:** The `ABUSEIPDB_API_KEY` value is invalid or the key has been revoked.
 
@@ -248,8 +250,8 @@ A 429 whose detail says *"You can only report the same IP address … once in 15
 
 **Fix:**
 - Wait for the quota to reset. AbuseIPDB resets quotas at 00:00 UTC.
-- The bouncer's local `ABUSEIPDB_DAILY_LIMIT` counter prevents most 429 responses by refusing to send reports once the local limit is reached. If you see a 429, the local counter may be lower than the actual AbuseIPDB limit, or the quota was consumed by other means (manual API calls, other tools).
-- Lower `ABUSEIPDB_DAILY_LIMIT` to match your actual quota, or upgrade your AbuseIPDB subscription.
+- The bouncer's local `ABUSEIPDB_DAILY_LIMIT` counter prevents most 429 responses by refusing to send reports once the local limit is reached. If you see a 429, `ABUSEIPDB_DAILY_LIMIT` is higher than the actual limit of your account, or part of the quota was used by other means (manual API calls, other tools).
+- Lower `ABUSEIPDB_DAILY_LIMIT` to what the bouncer may actually use, or upgrade your AbuseIPDB subscription.
 
 ---
 
@@ -276,13 +278,13 @@ docker volume rm cs-abuseipdb-bouncer_bouncer-state
 docker compose up -d abuseipdb-bouncer
 ```
 
-This clears the quota counter, all cooldowns and the retry queue.
+This clears the quota counter, all cooldowns, the retry queue and the record of handled decisions, so decisions that are still active are reported again.
 
 ### state.db keeps growing
 
 **Symptom:** `cs_abuseipdb_bbolt_db_size_bytes` rises steadily.
 
-**Cause:** The janitor prunes expired cooldowns and stale retry entries every `JANITOR_INTERVAL` (default 5m); bbolt reuses freed pages but does not shrink the file. Steady growth usually means a very long `COOLDOWN_DURATION` with many distinct IPs, or a large retry queue (`cs_abuseipdb_retry_queue_size`) during a long AbuseIPDB outage.
+**Cause:** The janitor prunes expired cooldowns, ended decisions and stale retry entries every `JANITOR_INTERVAL` (default 5m); bbolt reuses freed pages but does not shrink the file. Steady growth usually means a very long `COOLDOWN_DURATION` with many distinct IPs, many long bans (each is remembered until it ends, up to 100,000), or a large retry queue (`cs_abuseipdb_retry_queue_size`) during a long AbuseIPDB outage.
 
 **Fix:** Check the retry queue size and AbuseIPDB connectivity first. To reclaim disk space, reset the volume as described above.
 
@@ -303,7 +305,7 @@ curl -s -o /dev/null -w "%{http_code}" https://api.abuseipdb.com
 
 Expected: `200` or `403` (403 is normal for unauthenticated root requests).
 
-If the test fails, the issue is with the host's outbound network, firewall rules, or DNS resolution.
+If the test fails, the issue is with the host's outbound network, firewall rules, or DNS resolution. If the host reaches the internet only through a proxy, set [`HTTPS_PROXY`](CONFIGURATION.md#https_proxy-and-no_proxy) for the bouncer.
 
 ### Cannot reach CrowdSec LAPI
 

@@ -28,7 +28,7 @@ This bouncer connects directly to the CrowdSec Local API and reports new decisio
 - Health endpoints (`/healthz`, `/readyz`) driven by the last successful LAPI pull and AbuseIPDB call — probes never touch `state.db` and never spend API quota
 - State persists across container restarts via named Docker volume
 - Structured JSON logging compatible with Loki, Splunk, and other SIEM tools
-- Minimal reports -- each one carries only the IP address, its categories and a scenario comment (see [Data Sent to AbuseIPDB](#data-sent-to-abuseipdb))
+- Minimal reports -- each one carries only the IP address, its categories and a scenario comment, plus the time the decision was received if the report had to be queued (see [Data Sent to AbuseIPDB](#data-sent-to-abuseipdb))
 
 **Security properties:**
 
@@ -62,7 +62,7 @@ flowchart TD
         queue[("Job queue<br/>(default 256)")]
         workers["Workers (default 4)<br/>11. cooldown check<br/>12. quota check<br/>in one bbolt transaction"]
         db[("state.db<br/>(bbolt)")]
-        janitor["Janitor (every 5m)<br/>prunes expired cooldowns<br/>and stale retry entries,<br/>refreshes the gauges"]
+        janitor["Janitor (every 5m)<br/>prunes expired cooldowns,<br/>ended decisions and<br/>stale retry entries,<br/>refreshes the gauges"]
         retryw["Retry worker<br/>(every RETRY_CHECK_INTERVAL)"]
         telemetry["Usage-metrics worker"]
         http["HTTP :9090<br/>/metrics, /healthz, /readyz"]
@@ -80,7 +80,7 @@ flowchart TD
     prom["Prometheus, health checks"] -.-> http
 ```
 
-New decisions stream continuously from the LAPI. Each decision passes through eight stateless pre-queue filters (one more each when `REPORT_DECISION_TYPES` or `IP_WHITELIST` is set), then is handed off to a concurrent worker pool. Workers perform the quota and cooldown checks atomically (single bbolt transaction each) before dispatching to the AbuseIPDB sink. State is persisted to a named Docker volume so daily counts and per-IP cooldowns survive container restarts.
+New decisions stream continuously from the LAPI. Each decision passes through eight stateless pre-queue filters (one more each when `REPORT_DECISION_TYPES` or `IP_WHITELIST` is set), then is handed off to a concurrent worker pool. Workers perform the quota and cooldown checks atomically (single bbolt transaction each) before dispatching to the AbuseIPDB sink. State is persisted to a named Docker volume so daily counts, per-IP cooldowns and the record of handled decisions survive container restarts.
 
 In parallel, a background usage-metrics worker aggregates successful AbuseIPDB submissions and pushes telemetry to `POST /v1/usage-metrics` every `30m` by default (`USAGE_METRICS_INTERVAL`, minimum `10m`).
 
@@ -145,7 +145,7 @@ Expected startup log (JSON format):
 | `internal/sink/abuseipdb/` | AbuseIPDB HTTP client, category IDs and scenario-to-category mapping |
 | `internal/metrics/` | Prometheus metric definitions |
 | `internal/telemetry/` | LAPI `/usage-metrics` payload builder, processed counter and push worker |
-| `internal/storage/` | bbolt persistence for the quota, cooldowns and retry queue, and an in-memory store for tests |
+| `internal/storage/` | bbolt persistence for the quota, cooldowns, retry queue and handled decisions, and an in-memory store for tests |
 | `security/` | `seccomp-bouncer.json`, the OCI seccomp profile (minimal syscall allowlist) |
 | `scripts/` | `validate-seccomp.sh`, a static check of the profile's required syscalls, and `test-coverage.sh`, the 100% coverage gate |
 | `docs/` | Setup, configuration, design, troubleshooting and external references |
@@ -166,6 +166,8 @@ CROWDSEC_LAPI_KEY=<from cscli bouncers add>
 # LAPI auth mode B (mTLS)
 # CROWDSEC_LAPI_TLS_CERT_PATH=/etc/crowdsec/client.crt
 # CROWDSEC_LAPI_TLS_KEY_PATH=/etc/crowdsec/client.key
+
+# Self-signed LAPI certificate or private CA (either mode)
 # CROWDSEC_LAPI_TLS_CA_CERT_PATH=/etc/crowdsec/ca.crt
 ```
 
@@ -180,7 +182,7 @@ COOLDOWN_DURATION=15m         # Per-IP cooldown window
 POLL_INTERVAL=10s             # LAPI polling frequency (min 2s; the bundled docker-compose.yml sets 30s)
 LOG_LEVEL=info                # trace, debug, info, warn, error
 LOG_FORMAT=json               # json or text
-TLS_SKIP_VERIFY=false         # Skip TLS verification (self-signed certs)
+TLS_SKIP_VERIFY=false         # Skip LAPI certificate checks (prefer CROWDSEC_LAPI_TLS_CA_CERT_PATH)
 DATA_DIR=/data                # Directory for state.db (mount a named volume here)
 METRICS_ADDR=127.0.0.1:9090   # Address for /metrics, /healthz, /readyz (empty = disabled; the Docker image uses :9090)
 USAGE_METRICS_ENABLED=true    # Enable periodic LAPI /usage-metrics push
@@ -193,25 +195,29 @@ WORKER_BUFFER=256             # In-memory job queue size (1–10000)
 JANITOR_INTERVAL=5m           # How often to prune state.db and update DB size metric (min 30s)
 RETRY_CHECK_INTERVAL=30s      # How often to resend queued (failed / rate-limited) decisions (min 10s)
 LAPI_TIMEOUT=10s              # HTTP timeout for LAPI requests (min 200ms)
+
+# Outbound proxy
+HTTPS_PROXY=                  # Proxy URL for the AbuseIPDB requests (empty = direct)
+NO_PROXY=                     # Hosts to reach without a proxy
 ```
 
 See [CONFIGURATION.md](docs/CONFIGURATION.md) for complete details.
 
 ## Scenario Mapping
 
-CrowdSec scenario names are mapped to AbuseIPDB categories via ordered substring matching. The author prefix is stripped and the name is lowercased before matching.
+CrowdSec scenario names are mapped to AbuseIPDB categories by an ordered list of keyword rules. The author prefix is stripped and the name is lowercased before matching. Short keywords such as `rce` and `rdp` count only as whole words, so `resource` does not match `rce`.
 
 | Scenario Pattern | AbuseIPDB Categories | Description |
 |------------------|---------------------|-------------|
 | `*ssh*` | 22, 18 | SSH brute-force |
-| `*sqli*`, `*sql-inj*` | 16, 21 | SQL injection |
+| `sqli`, `*sql-inj*` | 16, 21 | SQL injection |
 | `*wordpress*`, `*drupal*` | 18, 21 | CMS attacks |
 | `*http-dos*`, `*ddos*` | 4 | Denial of service |
-| `*cve*`, `*log4*`, `*rce*` | 21, 20 | CVE exploitation |
-| `*brute*`, `*-bf*`, `*rdp*` | 18 | Generic brute-force |
+| `*cve*`, `*log4*`, `rce` | 21, 20 | CVE exploitation |
+| `*brute*`, `*-bf*`, `rdp` | 18 | Generic brute-force |
 | (fallback) | 15 | Hacking |
 
-Full 27-rule mapping table in [CONFIGURATION.md](docs/CONFIGURATION.md#scenario-category-mapping).
+Full 28-rule mapping table in [CONFIGURATION.md](docs/CONFIGURATION.md#scenario-category-mapping).
 
 ## Filtered Decisions
 
@@ -224,20 +230,24 @@ These decisions are intentionally never reported:
 - **Malformed IP values** - Anything other than a bare address or a `/32` / `/128` prefix, including wider networks and zoned IPv6 addresses (skip reason `invalid_ip`)
 - **Unselected decision types** - Types not listed in `REPORT_DECISION_TYPES`, when it is set; for example captcha and throttle decisions with `REPORT_DECISION_TYPES=ban` (skip reason `decision_type`)
 - **Whitelisted IPs** - Addresses matching `IP_WHITELIST`, when it is set (skip reason `whitelist`)
-- **Short decisions** - Bans shorter than `ABUSEIPDB_MIN_DURATION`, when it is set (skip reason `min_duration`)
+- **Short decisions** - Bans shorter than `ABUSEIPDB_MIN_DURATION`, when it is set (skip reason `min_duration`), judged by the time the ban has left when it is received
 - **AbuseIPDB-whitelisted IPs** - With `ABUSEIPDB_PRECHECK` on, addresses AbuseIPDB lists as whitelisted (skip reason `abuseipdb_whitelisted`)
-- **IPs within the cooldown window** - Already reported within `COOLDOWN_DURATION` (default 15 minutes)
+- **Decisions already handled** - Reported, or settled in another way, before a restart; the LAPI sends every active decision again when the bouncer starts (skip reason `already_handled`)
+- **IPs within the cooldown window** - Already reported within `COOLDOWN_DURATION` (default 15 minutes). When one poll brings several decisions for an IP, one report covers them all (see [Several Decisions for One Address](docs/DESIGN.md#several-decisions-for-one-address))
 - **Decisions exceeding the daily quota** - Once the limit is reached, no further reports are sent that UTC day
 
 ## Data Sent to AbuseIPDB
 
-Each report is a `POST /api/v2/report`, authenticated with your API key in the `Key` header, carrying three form fields and no other decision fields or log content:
+Each report is a `POST /api/v2/report`, authenticated with your API key in the `Key` header, carrying these form fields and no other decision fields or log content:
 
 | Field | Example | Source |
 |---|---|---|
 | `ip` | `203.0.113.42` | The decision's IP address |
 | `categories` | `22,18` | Mapped from the scenario (see [Scenario Mapping](#scenario-mapping)) |
 | `comment` | `CrowdSec detection \| scenario: ssh-bf` | The decision's scenario, without the author prefix up to the last `/` |
+| `timestamp` | `2026-02-17T20:30:00+00:00` | Only on reports from the retry queue: when the bouncer first received the decision |
+
+AbuseIPDB dates a report without `timestamp` with the time it arrives. A new decision is reported as soon as it is received, so its report has none. The LAPI does not send the time a decision was made, only the time it has left. The bans that are already active when the bouncer starts for the first time are therefore reported with the current time, although they can be hours or days old.
 
 By default every decision type that passes the filters is reported, not only bans: captcha and throttle decisions are reported the same way. Set `REPORT_DECISION_TYPES=ban` to report bans only, or list the types to report (`ban,captcha`).
 
@@ -255,11 +265,12 @@ State is stored in a single `state.db` file (bbolt embedded database) inside `DA
 |---|---|---|
 | `quota` | `today` | JSON, for example `{"count":42,"date":"2026-02-17"}` |
 | `cooldown` | The IP address; IPv6 colons become underscores (`2001:db8::1` is stored as `2001_db8__1`) | Cooldown expiry as a big-endian int64 Unix timestamp |
-| `retry` | Same as `cooldown` | JSON, for example `{"ip":"203.0.113.42","scenario":"crowdsecurity/ssh-bf","retry_after":1739837130,"attempts":1}` |
+| `retry` | Same as `cooldown` | JSON, for example `{"ip":"203.0.113.42","scenario":"crowdsecurity/ssh-bf","type":"ban","received_at":1739837070,"retry_after":1739837130,"attempts":1,"charged_on":"2026-02-17","decisions":["uuid:<uuid>"]}` |
+| `handled` | Decision UUID (`uuid:<uuid>`), or ID and IP (`id:<id>:<ip>`) from an LAPI that sends no UUID | Unix time the decision ends (8 bytes, big-endian) |
 
 Volume mount: `bouncer-state:/data`
 
-The daily quota record resets automatically at UTC midnight. The background janitor (every 5 minutes by default, `JANITOR_INTERVAL`) prunes expired cooldown entries and retry entries that became due more than 24 hours ago. The retry bucket holds decisions waiting for another delivery attempt. All three survive container restarts via the named Docker volume.
+The daily quota record resets automatically at UTC midnight. The background janitor (every 5 minutes by default, `JANITOR_INTERVAL`) prunes expired cooldown entries, handled decisions that have ended and retry entries that became due more than 24 hours ago. The retry bucket holds decisions waiting for another delivery attempt. The handled bucket holds the decisions that need no further report, so a restart, after which the LAPI sends every active decision again, does not report them a second time. All four survive container restarts via the named Docker volume.
 
 ## Observability
 
@@ -339,7 +350,7 @@ The binary compiles to approximately 13MB. Docker is required (Go does not need 
 docker compose build
 ```
 
-To run tests directly (requires Go 1.27.4+; `-race` also needs a C compiler / CGO):
+To run tests directly (requires Go 1.27.5+; `-race` also needs a C compiler / CGO):
 
 ```bash
 go test -race ./... -count=1 -timeout=120s
@@ -372,6 +383,32 @@ Dashboards that assumed per-poll latencies (e.g. alerting on `cs_abuseipdb_last_
 **Manual decisions no longer publish the machine login.** A `cscli` decision added without `-R`/`--reason` carries the reason `manual '<type>' from '<machine login>'`, which earlier versions put in the public report comment. It is now reported as `CrowdSec detection | scenario: manual decision` with category 15 (Hacking); before, the categories came from substrings of the type and login, so a login such as `ssh-gw` mapped to SSH. Retry entries queued by an earlier version are rewritten the same way when they are sent. Reasons passed with `-R`/`--reason` are still published verbatim. Reports already sent can be reviewed under the reporting account on AbuseIPDB.
 
 **New `REPORT_DECISION_TYPES` setting.** Every decision type is still reported by default, so upgrading changes nothing until the setting is used. Set `REPORT_DECISION_TYPES=ban` to report bans only, or list the types to report (`ban,captcha`); decisions of other types are dropped before the cooldown and quota checks and counted under `filter="decision_type"` in `cs_abuseipdb_decisions_skipped_total`. Empty entries, entries containing spaces and `*` combined with other types stop the bouncer at startup with a configuration error. The startup log line gains a `report_decision_types` field (`*` when every type is reported), and the debug-level `decision received` line now includes the decision `type`. The bundled `docker-compose.yml` passes each variable explicitly and now includes this one; a Compose file derived from an older copy needs the `REPORT_DECISION_TYPES=${REPORT_DECISION_TYPES:-}` line added before the setting takes effect.
+
+### Upgrading to v2.7.0
+
+**Active decisions are reported once per decision, not once per start.** The LAPI sends every active decision when the bouncer starts, and earlier versions reported each of them again once its cooldown had expired. Handled decisions are now remembered in a new `handled` bucket of `state.db` until they end, and skipped under `filter="already_handled"`. An existing `state.db` is kept and gets the bucket on first start. That first start still reports active decisions once more, because earlier versions left no record of them, and dates them with the current time, because the LAPI does not send when a decision was made.
+
+**Local detections of blocklisted IPs are reported.** The decision stream is requested with `dedup=false`. Without it, the LAPI sends only the longest decision per IP, so a local detection of an address on the community blocklist never reached the bouncer. Expect more reports, and a higher `cs_abuseipdb_decisions_processed_total`, because the blocklist entries hidden behind a longer one arrive too before the `origin` filter drops them.
+
+**One report covers all decisions a poll brings for an IP.** Its scenario and categories come from a CrowdSec detection rather than a manual decision, and otherwise from the decision that ends last. The other decisions are counted under `filter="cooldown"`. See [Several Decisions for One Address](docs/DESIGN.md#several-decisions-for-one-address).
+
+**`ABUSEIPDB_MIN_DURATION` keeps bans of exactly that length.** The LAPI sends the time a ban has left, so `4h` used to skip nearly every 4-hour ban. A ban may now be short of the minimum by up to `POLL_INTERVAL` + `LAPI_TIMEOUT`, at most half of the minimum. If you set `300` to skip 5-minute bans, change it to `600`; see [ABUSEIPDB_MIN_DURATION](docs/CONFIGURATION.md#abuseipdb_min_duration).
+
+**Queued retries follow the current settings.** `IP_WHITELIST`, `REPORT_DECISION_TYPES` and the private-range check apply again before a queued report is sent. A retry on a later UTC day counts towards that day's `ABUSEIPDB_DAILY_LIMIT`. Retries more than 24 hours overdue are dropped at startup, and a newer report for the same IP replaces a queued one. A full worker queue no longer loses due retries, so the `retry_buffer_full` value of the `filter` label is gone. A delivered retry starts the cooldown of its IP again.
+
+**Queued reports keep their time.** A report from the retry queue carries the time the decision was first received in AbuseIPDB's `timestamp` field, instead of being dated with the time of the retry. Reports queued by an earlier version are sent without it. See [Data Sent to AbuseIPDB](#data-sent-to-abuseipdb).
+
+**Retries need a writable `state.db`.** Each attempt is recorded before the report is sent, as new reports already were. While the volume is full or read-only, queued reports wait instead of being sent again at every check.
+
+**Scenario names are matched by whole keywords.** Names containing `bruteforce` or `brute-force`, VPN brute force such as `openvpn-bf`, and names such as `qbittorrent-bf` and `teleport-bf` map to Brute-Force (18) instead of categories taken from fragments of other words. See the [mapping table](docs/CONFIGURATION.md#scenario-category-mapping).
+
+**IPv4-mapped `IP_WHITELIST` entries work.** `::ffff:203.0.113.42` is read as `203.0.113.42`; before, it matched nothing. A mapped prefix shorter than `/96` is a configuration error at startup.
+
+**AbuseIPDB requests use `HTTPS_PROXY`.** If the variable is already set in the bouncer's environment, reports go through that proxy after the upgrade. List `api.abuseipdb.com` in `NO_PROXY` to keep the direct connection.
+
+**Slow AbuseIPDB requests count as `timeout`.** A request that exceeds 15 seconds is counted under `type="timeout"` in `cs_abuseipdb_api_errors_total` instead of `network`, and requests cut off by a shutdown are not counted.
+
+**Downgrading.** Earlier versions open the same `state.db` and ignore the new bucket and fields.
 
 ## Migration from v1.x
 

@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/developingchet/cs-abuseipdb-bouncer/internal/metrics"
 	"github.com/developingchet/cs-abuseipdb-bouncer/internal/storage"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	"github.com/stretchr/testify/assert"
 )
 
 func openJanitorStore(t *testing.T, limit int, cooldown time.Duration) *storage.BoltStore {
@@ -69,8 +71,31 @@ func TestJanitor_PrunesExpiredEntries(t *testing.T) {
 	}
 }
 
+// TestJanitor_PrunesEndedDecisions verifies the janitor forgets handled
+// decisions once they have ended, and only those.
+func TestJanitor_PrunesEndedDecisions(t *testing.T) {
+	store := openJanitorStore(t, 1000, time.Minute)
+	if err := store.MarkDecisionsHandled(map[string]time.Time{"uuid:ended": time.Now().Add(-time.Second)}); err != nil {
+		t.Fatalf("MarkDecisionsHandled: %v", err)
+	}
+	if err := store.MarkDecisionsHandled(map[string]time.Time{"uuid:active": time.Now().Add(time.Hour)}); err != nil {
+		t.Fatalf("MarkDecisionsHandled: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := startJanitor(ctx, store, 20*time.Millisecond)
+	assert.Eventually(t, func() bool { return !store.DecisionHandled("uuid:ended") },
+		waitLimit, 5*time.Millisecond, "expected the ended decision to be forgotten")
+	cancel()
+	<-done
+
+	if !store.DecisionHandled("uuid:active") {
+		t.Error("expected the active decision to be remembered")
+	}
+}
+
 // TestJanitor_StopsOnContextCancel verifies that a janitor with a 1-hour
-// interval exits within 1 second when its context is cancelled.
+// interval exits when its context is cancelled.
 func TestJanitor_StopsOnContextCancel(t *testing.T) {
 	store := openJanitorStore(t, 1000, time.Minute)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -81,8 +106,8 @@ func TestJanitor_StopsOnContextCancel(t *testing.T) {
 	select {
 	case <-done:
 		// Stopped promptly.
-	case <-time.After(time.Second):
-		t.Error("janitor did not stop within 1s of context cancellation")
+	case <-time.After(waitLimit):
+		t.Error("janitor did not stop after context cancellation")
 	}
 }
 
@@ -90,24 +115,20 @@ func TestJanitor_StopsOnContextCancel(t *testing.T) {
 // a positive value after the janitor fires once on a real BoltStore.
 func TestJanitor_DBSizeMetric(t *testing.T) {
 	store := openJanitorStore(t, 1000, time.Minute)
+	metrics.BboltDBSizeBytes.Set(0)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := startJanitor(ctx, store, 20*time.Millisecond)
 
-	// Wait for at least one tick.
-	time.Sleep(60 * time.Millisecond)
-	cancel()
-	<-done // wait for goroutine to exit before reading metric
-
 	// The janitor calls metrics.BboltDBSizeBytes.Set(float64(info.Size()))
 	// for any store with a non-empty DBPath. The bbolt file is always > 0 bytes.
-	got := testutil.ToFloat64(metrics.BboltDBSizeBytes)
-	if got <= 0 {
-		t.Errorf("expected BboltDBSizeBytes > 0 after janitor tick, got %v", got)
-	}
+	assert.Eventually(t, func() bool { return testutil.ToFloat64(metrics.BboltDBSizeBytes) > 0 },
+		waitLimit, 5*time.Millisecond, "expected BboltDBSizeBytes > 0 after janitor tick")
+	cancel()
+	<-done
 }
 
-type janitorErrorStore struct{}
+type janitorErrorStore struct{ retryPrunes atomic.Int32 }
 
 func (s *janitorErrorStore) QuotaAllow() bool                     { return true }
 func (s *janitorErrorStore) QuotaCount() int                      { return 0 }
@@ -123,30 +144,39 @@ func (s *janitorErrorStore) CooldownConsume(string) (bool, error) { return true,
 func (s *janitorErrorStore) Admit(string) (storage.Admission, error) {
 	return storage.AdmitGranted, nil
 }
-func (s *janitorErrorStore) RetryEnqueue(string, string, time.Time, int) error { return nil }
+func (s *janitorErrorStore) DecisionHandled(string) bool                       { return false }
+func (s *janitorErrorStore) MarkDecisionsHandled(map[string]time.Time) error   { return nil }
+func (s *janitorErrorStore) DecisionPrune() error                              { return errors.New("prune failed") }
+func (s *janitorErrorStore) RetryEnqueue(storage.RetryRecord, time.Time) error { return nil }
 func (s *janitorErrorStore) RetryDequeue(time.Time, int) ([]storage.RetryRecord, error) {
 	return nil, nil
 }
-func (s *janitorErrorStore) RetryDelete(string) error   { return nil }
-func (s *janitorErrorStore) RetryCount() (int, error)   { return 0, nil }
-func (s *janitorErrorStore) RetryPrune(time.Time) error { return errors.New("retry prune failed") }
-func (s *janitorErrorStore) DBPath() string             { return "" }
-func (s *janitorErrorStore) Close() error               { return nil }
+func (s *janitorErrorStore) RetryDelete(string) error        { return nil }
+func (s *janitorErrorStore) RetryDue(string, time.Time) bool { return true }
+func (s *janitorErrorStore) RetryDrop(string) error          { return nil }
+func (s *janitorErrorStore) RetryCount() (int, error)        { return 0, nil }
+func (s *janitorErrorStore) RetryPrune(time.Time) error {
+	s.retryPrunes.Add(1)
+	return errors.New("retry prune failed")
+}
+func (s *janitorErrorStore) DBPath() string { return "" }
+func (s *janitorErrorStore) Close() error   { return nil }
 
 func TestJanitor_PruneErrorBranch(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
+	store := &janitorErrorStore{}
 	done := make(chan struct{})
 	go func() {
-		runJanitor(ctx, &janitorErrorStore{}, 10*time.Millisecond)
+		runJanitor(ctx, store, 10*time.Millisecond)
 		close(done)
 	}()
 
-	time.Sleep(25 * time.Millisecond)
+	assert.Eventually(t, func() bool { return store.retryPrunes.Load() > 1 }, waitLimit, 5*time.Millisecond)
 	cancel()
 
 	select {
 	case <-done:
-	case <-time.After(time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("janitor did not stop")
 	}
 }

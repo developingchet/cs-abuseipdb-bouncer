@@ -1,6 +1,10 @@
 package storage
 
-import "time"
+import (
+	"cmp"
+	"slices"
+	"time"
+)
 
 // Store is the single persistence abstraction replacing *state.Quota and
 // *state.Cooldown. Implementations must be safe for concurrent use.
@@ -35,24 +39,45 @@ type Store interface {
 	// cooldown for ip is set and one quota unit is consumed.
 	Admit(ip string) (Admission, error)
 
+	// DecisionHandled reports whether MarkDecisionsHandled was called for the
+	// decision identified by key.
+	DecisionHandled(key string) bool
+
+	// MarkDecisionsHandled remembers that the decisions in endsAt, a map from
+	// decision key to end time, need no further report, so that the full
+	// decision list the LAPI sends after a restart does not report them again.
+	// Each is remembered until it ends. Either all are recorded or none.
+	MarkDecisionsHandled(endsAt map[string]time.Time) error
+
+	// DecisionPrune forgets handled decisions that have ended. When more than
+	// maxHandledDecisions remain, the ones that end first are forgotten too.
+	DecisionPrune() error
+
 	// RetryEnqueue persists a failed decision for later retry, replacing any
-	// existing entry for ip. retryAfter is the wall-clock time after which the
-	// decision may be retried; attempts is the number of delivery attempts
-	// already made, so callers can cap retries across dequeue cycles.
-	RetryEnqueue(ip, scenario string, retryAfter time.Time, attempts int) error
+	// existing entry for rec.IP. retryAfter is the wall-clock time after which
+	// the decision may be retried. rec.BucketKey is ignored.
+	RetryEnqueue(rec RetryRecord, retryAfter time.Time) error
 
 	// RetryDequeue returns up to limit entries whose retryAfter <= now.
 	RetryDequeue(now time.Time, limit int) ([]RetryRecord, error)
 
-	// RetryDelete removes the entry identified by bucketKey (as returned by
-	// RetryDequeue). It is a no-op if the key does not exist.
-	RetryDelete(bucketKey string) error
+	// RetryDue reports whether an entry for ip is queued with retryAfter <= now.
+	RetryDue(ip string, now time.Time) bool
+
+	// RetryDelete removes the entry for ip once nothing more has to be sent
+	// for it. It is a no-op if there is none.
+	RetryDelete(ip string) error
+
+	// RetryDrop removes an entry that was not delivered, identified by its IP
+	// or BucketKey, and forgets that its decisions were handled, so that they
+	// are reported after a restart if they are still active then.
+	RetryDrop(ip string) error
 
 	// RetryCount returns the total number of entries in the retry queue.
 	RetryCount() (int, error)
 
-	// RetryPrune deletes retry entries whose retryAfter timestamp is older than
-	// olderThan. This prevents the retry bucket from growing unboundedly after
+	// RetryPrune drops, as RetryDrop does, entries whose retryAfter timestamp
+	// is older than olderThan. This prevents the retry bucket from growing unboundedly after
 	// a crash or prolonged rate-limit period.
 	RetryPrune(olderThan time.Time) error
 
@@ -75,12 +100,56 @@ const (
 	AdmitQuotaExhausted
 )
 
-// RetryRecord is a single entry returned by RetryDequeue.
+// maxHandledDecisions bounds how many handled decisions are remembered (about
+// 10 MB of state.db). A variable so that tests can lower it.
+var maxHandledDecisions = 100_000
+
+// handledDecision is one remembered decision and its Unix end time.
+type handledDecision struct {
+	key    string
+	endsAt int64
+}
+
+// excessDecisions returns the decisions to forget so that at most
+// maxHandledDecisions remain, those that end first.
+func excessDecisions(handled []handledDecision) []handledDecision {
+	excess := len(handled) - maxHandledDecisions
+	if excess <= 0 {
+		return nil
+	}
+	slices.SortFunc(handled, func(a, b handledDecision) int { return cmp.Compare(a.endsAt, b.endsAt) })
+	return handled[:excess]
+}
+
+// RetryRecord is a single entry of the retry queue. Type, ReceivedAt, ChargedOn
+// and DecisionKeys are empty in entries queued by versions that did not store
+// them.
 type RetryRecord struct {
-	BucketKey string // sanitized key used with RetryDelete
-	IP        string // original unsanitized IP for the HTTP call
-	Scenario  string
-	Attempts  int
+	BucketKey    string // sanitized key the entry is stored under
+	IP           string // original unsanitized IP for the HTTP call
+	Scenario     string
+	Type         string    // decision type (ban, captcha, ...)
+	ReceivedAt   time.Time // when the decision was first received, to the second
+	Attempts     int       // delivery attempts already made, so callers can cap them
+	ChargedOn    string    // QuotaDate of the day whose quota paid for the report
+	DecisionKeys []string  // keys, passed to MarkDecisionsHandled, of the decisions the report covers
+}
+
+func (r RetryRecord) entry(retryAfter time.Time) retryEntry {
+	var receivedAt int64
+	if !r.ReceivedAt.IsZero() {
+		receivedAt = r.ReceivedAt.Unix()
+	}
+	return retryEntry{
+		IP:           r.IP,
+		Scenario:     r.Scenario,
+		Type:         r.Type,
+		ReceivedAt:   receivedAt,
+		RetryAfter:   retryAfter.Unix(),
+		Attempts:     r.Attempts,
+		ChargedOn:    r.ChargedOn,
+		DecisionKeys: r.DecisionKeys,
+	}
 }
 
 // sanitizeIP replaces characters that are invalid or ambiguous in bbolt keys.
@@ -105,7 +174,13 @@ func sanitizeIP(ip string) string {
 	return string(result)
 }
 
+// QuotaDate returns the UTC day of t as "YYYY-MM-DD". The daily quota is
+// counted per such day.
+func QuotaDate(t time.Time) string {
+	return t.UTC().Format("2006-01-02")
+}
+
 // utcDateString returns the current UTC date as "YYYY-MM-DD".
 func utcDateString() string {
-	return time.Now().UTC().Format("2006-01-02")
+	return QuotaDate(time.Now())
 }

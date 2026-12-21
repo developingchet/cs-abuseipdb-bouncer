@@ -17,6 +17,7 @@ var (
 	bucketQuota    = []byte("quota")
 	bucketCooldown = []byte("cooldown")
 	bucketRetry    = []byte("retry")
+	bucketHandled  = []byte("handled")
 	keyToday       = []byte("today")
 
 	boltOpenFn                = bolt.Open
@@ -38,10 +39,31 @@ type quotaRecord struct {
 
 // retryEntry is the JSON shape stored in the retry bucket.
 type retryEntry struct {
-	IP         string `json:"ip"` // original IP (may differ from key due to sanitization)
-	Scenario   string `json:"scenario"`
-	RetryAfter int64  `json:"retry_after"` // Unix timestamp
-	Attempts   int    `json:"attempts"`
+	IP           string   `json:"ip"` // original IP (may differ from key due to sanitization)
+	Scenario     string   `json:"scenario"`
+	Type         string   `json:"type,omitempty"`
+	ReceivedAt   int64    `json:"received_at,omitempty"` // Unix timestamp, 0 = unknown
+	RetryAfter   int64    `json:"retry_after"`           // Unix timestamp
+	Attempts     int      `json:"attempts"`
+	ChargedOn    string   `json:"charged_on,omitempty"`
+	DecisionKeys []string `json:"decisions,omitempty"`
+}
+
+func (e retryEntry) record(bucketKey string) RetryRecord {
+	var receivedAt time.Time
+	if e.ReceivedAt != 0 {
+		receivedAt = time.Unix(e.ReceivedAt, 0)
+	}
+	return RetryRecord{
+		BucketKey:    bucketKey,
+		IP:           e.IP,
+		Scenario:     e.Scenario,
+		Type:         e.Type,
+		ReceivedAt:   receivedAt,
+		Attempts:     e.Attempts,
+		ChargedOn:    e.ChargedOn,
+		DecisionKeys: e.DecisionKeys,
+	}
 }
 
 // BoltStore is an ACID bbolt-backed implementation of Store.
@@ -61,16 +83,15 @@ func Open(path string, limit int, cooldown time.Duration) (*BoltStore, error) {
 		return nil, fmt.Errorf("storage: open %s: %w", path, err)
 	}
 
-	// Ensure buckets exist.
+	// Ensure buckets exist. A database from an earlier version gets the
+	// missing ones here.
 	if err := db.Update(func(tx *bolt.Tx) error {
-		if _, err := createBucketIfNotExistsFn(tx, bucketQuota); err != nil {
-			return err
+		for _, name := range [][]byte{bucketQuota, bucketCooldown, bucketRetry, bucketHandled} {
+			if _, err := createBucketIfNotExistsFn(tx, name); err != nil {
+				return err
+			}
 		}
-		if _, err := createBucketIfNotExistsFn(tx, bucketCooldown); err != nil {
-			return err
-		}
-		_, err := createBucketIfNotExistsFn(tx, bucketRetry)
-		return err
+		return nil
 	}); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("storage: init buckets: %w", err)
@@ -307,16 +328,66 @@ func (s *BoltStore) Admit(ip string) (Admission, error) {
 	return result, nil
 }
 
+// --- Handled decisions ---
+
+func (s *BoltStore) DecisionHandled(key string) bool {
+	var handled bool
+	_ = s.db.View(func(tx *bolt.Tx) error {
+		handled = tx.Bucket(bucketHandled).Get([]byte(key)) != nil
+		return nil
+	})
+	return handled
+}
+
+func (s *BoltStore) MarkDecisionsHandled(endsAt map[string]time.Time) error {
+	return s.db.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketHandled)
+		for key, end := range endsAt {
+			val := make([]byte, 8)
+			binary.BigEndian.PutUint64(val, uint64(end.Unix()))
+			if err := b.Put([]byte(key), val); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func (s *BoltStore) DecisionPrune() error {
+	now := time.Now().Unix()
+	return s.db.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketHandled)
+		c := b.Cursor()
+		var forget, active []handledDecision
+		for k, v := c.First(); k != nil; k, v = c.Next() {
+			d := handledDecision{key: string(k)}
+			if len(v) >= 8 {
+				d.endsAt = int64(binary.BigEndian.Uint64(v))
+			}
+			if now >= d.endsAt {
+				forget = append(forget, d)
+				continue
+			}
+			active = append(active, d)
+		}
+		for _, d := range append(forget, excessDecisions(active)...) {
+			if err := deleteBucketKeyFn(b, []byte(d.key)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 // --- Retry queue ---
 
-// RetryEnqueue persists ip+scenario for retry after retryAfter, replacing any
-// existing entry for the same IP.
-func (s *BoltStore) RetryEnqueue(ip, scenario string, retryAfter time.Time, attempts int) error {
-	key := []byte(sanitizeIP(ip))
+// RetryEnqueue persists rec for retry after retryAfter, replacing any existing
+// entry for the same IP.
+func (s *BoltStore) RetryEnqueue(rec RetryRecord, retryAfter time.Time) error {
+	key := []byte(sanitizeIP(rec.IP))
 	return s.db.Update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketRetry)
-		entry := retryEntry{IP: ip, Scenario: scenario, RetryAfter: retryAfter.Unix(), Attempts: attempts}
-		data, err := marshalRetryEntry(entry)
+		data, err := marshalRetryEntry(rec.entry(retryAfter))
 		if err != nil {
 			return err
 		}
@@ -338,12 +409,7 @@ func (s *BoltStore) RetryDequeue(now time.Time, limit int) ([]RetryRecord, error
 				continue
 			}
 			if e.RetryAfter <= nowUnix {
-				records = append(records, RetryRecord{
-					BucketKey: string(k),
-					IP:        e.IP,
-					Scenario:  e.Scenario,
-					Attempts:  e.Attempts,
-				})
+				records = append(records, e.record(string(k)))
 			}
 		}
 		return nil
@@ -351,11 +417,51 @@ func (s *BoltStore) RetryDequeue(now time.Time, limit int) ([]RetryRecord, error
 	return records, err
 }
 
-// RetryDelete removes the entry identified by bucketKey from the retry bucket.
-func (s *BoltStore) RetryDelete(bucketKey string) error {
-	return s.db.Update(func(tx *bolt.Tx) error {
-		return deleteBucketKeyFn(tx.Bucket(bucketRetry), []byte(bucketKey))
+// readRetry returns the entry for ip. ok is false when there is none or it is
+// corrupt.
+func (s *BoltStore) readRetry(ip string) (e retryEntry, ok bool) {
+	_ = s.db.View(func(tx *bolt.Tx) error {
+		ok = json.Unmarshal(tx.Bucket(bucketRetry).Get([]byte(sanitizeIP(ip))), &e) == nil
+		return nil
 	})
+	return e, ok
+}
+
+func (s *BoltStore) RetryDue(ip string, now time.Time) bool {
+	e, ok := s.readRetry(ip)
+	return ok && e.RetryAfter <= now.Unix()
+}
+
+// RetryDelete removes the entry for ip from the retry bucket. It runs after
+// every report, so it starts a write transaction only when there is an entry.
+func (s *BoltStore) RetryDelete(ip string) error {
+	if _, ok := s.readRetry(ip); !ok {
+		return nil
+	}
+	return s.db.Update(func(tx *bolt.Tx) error {
+		return deleteBucketKeyFn(tx.Bucket(bucketRetry), []byte(sanitizeIP(ip)))
+	})
+}
+
+func (s *BoltStore) RetryDrop(ip string) error {
+	return s.db.Update(func(tx *bolt.Tx) error {
+		return dropRetryEntry(tx, []byte(sanitizeIP(ip)))
+	})
+}
+
+// dropRetryEntry removes the retry entry under key and the records that its
+// decisions were handled.
+func dropRetryEntry(tx *bolt.Tx, key []byte) error {
+	b := tx.Bucket(bucketRetry)
+	var e retryEntry
+	if err := json.Unmarshal(b.Get(key), &e); err == nil {
+		for _, decisionKey := range e.DecisionKeys {
+			if err := deleteBucketKeyFn(tx.Bucket(bucketHandled), []byte(decisionKey)); err != nil {
+				return err
+			}
+		}
+	}
+	return deleteBucketKeyFn(b, key)
 }
 
 // RetryCount returns the number of entries in the retry bucket.
@@ -368,7 +474,7 @@ func (s *BoltStore) RetryCount() (int, error) {
 	return count, err
 }
 
-// RetryPrune deletes retry entries whose retryAfter timestamp is older than
+// RetryPrune drops retry entries whose retryAfter timestamp is older than
 // olderThan, preventing unbounded growth after a crash or long rate-limit period.
 func (s *BoltStore) RetryPrune(olderThan time.Time) error {
 	threshold := olderThan.Unix()
@@ -387,7 +493,7 @@ func (s *BoltStore) RetryPrune(olderThan time.Time) error {
 			}
 		}
 		for _, k := range toDelete {
-			if err := deleteBucketKeyFn(b, k); err != nil {
+			if err := dropRetryEntry(tx, k); err != nil {
 				return err
 			}
 		}

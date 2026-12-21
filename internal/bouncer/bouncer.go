@@ -31,14 +31,15 @@ import (
 type Bouncer struct {
 	cfg        *config.Config
 	sinks      []sink.Sink
-	filters    []decision.Filter // full pipeline used by processDecision (synchronous path / tests)
-	preFilters []decision.Filter // pre-queue pipeline used by Run (worker pool path, no quota/cooldown)
-	store      storage.Store     // bbolt-backed persistent state (daily quota + per-IP cooldown)
-	stream     *csbouncer.StreamBouncer
-	httpSrv    *http.Server // nil when MetricsAddr == ""
-	pool       *workerPool
-	telemetry  *telemetry.Counter
-	health     *healthState
+	preFilters []decision.Filter // pre-queue pipeline (stateless; the workers check cooldown and quota)
+	// retryFilters are the checks repeated before a queued decision is sent.
+	retryFilters []decision.Filter
+	store        storage.Store // bbolt-backed persistent state (quota, cooldowns, retry queue, handled decisions)
+	stream       *csbouncer.StreamBouncer
+	httpSrv      *http.Server // nil when MetricsAddr == ""
+	pool         *workerPool
+	telemetry    *telemetry.Counter
+	health       *healthState
 }
 
 var closeShutdownTimeout = 5 * time.Second
@@ -59,12 +60,12 @@ func New(cfg *config.Config, sinks []sink.Sink) (*Bouncer, error) {
 	}
 
 	b := &Bouncer{
-		cfg:        cfg,
-		sinks:      sinks,
-		filters:    buildFilters(cfg, store),
-		preFilters: buildPreQueueFilters(cfg),
-		store:      store,
-		health:     newHealthState(cfg.PollInterval, time.Now),
+		cfg:          cfg,
+		sinks:        sinks,
+		preFilters:   buildPreQueueFilters(cfg),
+		retryFilters: buildRetryFilters(cfg),
+		store:        store,
+		health:       newHealthState(cfg.PollInterval, time.Now),
 	}
 	if cfg.UsageMetricsEnabled {
 		b.telemetry = telemetry.NewCounter()
@@ -131,9 +132,6 @@ func isLoopbackAddr(addr string) bool {
 // min_duration) run first so that the majority of decisions are rejected
 // before any storage I/O occurs. invalid_ip also canonicalises Value, so it
 // precedes every filter and stage that reads Value as an address.
-// Quota and cooldown are intentionally last in buildFilters because they
-// involve storage reads and must only be charged for decisions that have
-// already passed all stateless gates.
 func buildPreQueueFilters(cfg *config.Config) []decision.Filter {
 	filters := []decision.Filter{
 		decision.ActionFilter("add"),
@@ -150,8 +148,40 @@ func buildPreQueueFilters(cfg *config.Config) []decision.Filter {
 	if len(cfg.Whitelist) > 0 {
 		filters = append(filters, decision.WhitelistFilter(cfg.Whitelist))
 	}
-	filters = append(filters, decision.MinDurationFilter(cfg.MinDuration))
+	filters = append(filters, decision.MinDurationFilter(cfg.MinDuration, maxDeliveryDelay(cfg)))
 	return filters
+}
+
+// buildRetryFilters constructs the checks a queued decision must pass again
+// before it is sent, because the configuration can have changed since it was
+// queued and a published report cannot be deleted. The duration is not checked:
+// the time a decision has left always shrinks while it is queued.
+func buildRetryFilters(cfg *config.Config) []decision.Filter {
+	filters := []decision.Filter{decision.PrivateIPReject()}
+	if len(cfg.ReportDecisionTypes) > 0 {
+		typeAllow := decision.TypeAllow(cfg.ReportDecisionTypes...)
+		filters = append(filters, func(d *decision.Decision) *decision.SkipReason {
+			if d.Type == "" {
+				// Queued by a version that did not store the type. It passed
+				// the filter when it was queued.
+				return nil
+			}
+			return typeAllow(d)
+		})
+	}
+	if len(cfg.Whitelist) > 0 {
+		filters = append(filters, decision.WhitelistFilter(cfg.Whitelist))
+	}
+	return filters
+}
+
+// maxDeliveryDelay returns how much of its length a decision can lose before
+// the bouncer receives it: it waits for the next poll, and the LAPI may take
+// the whole request timeout to answer. The result never exceeds half of
+// ABUSEIPDB_MIN_DURATION, so a long poll interval does not switch a short
+// minimum off.
+func maxDeliveryDelay(cfg *config.Config) time.Duration {
+	return min(cfg.PollInterval+cfg.LAPITimeout, cfg.MinDuration/2)
 }
 
 // decisionTypesLabel formats the reported decision types for the startup log;
@@ -163,45 +193,6 @@ func decisionTypesLabel(types []string) string {
 	return strings.Join(types, ",")
 }
 
-// buildFilters constructs the full ordered filter pipeline including quota and
-// cooldown checks. Kept for use by processDecision and existing unit tests.
-func buildFilters(cfg *config.Config, store storage.Store) []decision.Filter {
-	return []decision.Filter{
-		decision.ActionFilter("add"),
-		decision.ScenarioExclude("impossible-travel", "impossible_travel"),
-		decision.OriginAllow("crowdsec", "cscli"),
-		decision.ScopeAllow("ip"),
-		decision.ValueRequired(),
-		decision.IPValue(),
-		decision.PrivateIPReject(),
-		decision.MinDurationFilter(cfg.MinDuration),
-		quotaFilter(store),
-		cooldownFilter(store),
-	}
-}
-
-// quotaFilter returns a Filter that rejects decisions when the daily quota
-// is exhausted.
-func quotaFilter(store storage.Store) decision.Filter {
-	return func(d *decision.Decision) *decision.SkipReason {
-		if !store.QuotaAllow() {
-			return &decision.SkipReason{Filter: "quota", Detail: "daily limit reached"}
-		}
-		return nil
-	}
-}
-
-// cooldownFilter returns a Filter that rejects decisions for IPs that were
-// reported within the cooldown window.
-func cooldownFilter(store storage.Store) decision.Filter {
-	return func(d *decision.Decision) *decision.SkipReason {
-		if !store.CooldownAllow(d.Value) {
-			return &decision.SkipReason{Filter: "cooldown", Detail: "reported recently"}
-		}
-		return nil
-	}
-}
-
 // Run starts the LAPI stream and processes decisions until ctx is cancelled.
 func (b *Bouncer) Run(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
@@ -210,8 +201,12 @@ func (b *Bouncer) Run(ctx context.Context) error {
 	if err := b.stream.Init(); err != nil {
 		return err
 	}
-	if b.stream.APIClient != nil && b.stream.APIClient.GetClient() != nil && b.cfg.LAPITimeout > 0 {
-		b.stream.APIClient.GetClient().Timeout = b.cfg.LAPITimeout
+	if b.stream.APIClient != nil && b.stream.APIClient.GetClient() != nil {
+		client := b.stream.APIClient.GetClient()
+		client.Transport = fullStreamTransport{base: client.Transport}
+		if b.cfg.LAPITimeout > 0 {
+			client.Timeout = b.cfg.LAPITimeout
+		}
 	}
 
 	// Start metrics / health HTTP server.
@@ -242,6 +237,13 @@ func (b *Bouncer) Run(ctx context.Context) error {
 		Str("log_level", b.cfg.LogLevel).
 		Int("workers", b.cfg.WorkerCount).
 		Msg("bouncer started")
+
+	// Retries that became too old while the bouncer was stopped are dropped
+	// before the retry worker and the stream start: they must not be sent, and
+	// a decision the LAPI still lists then counts as not reported yet.
+	if err := b.store.RetryPrune(time.Now().Add(-retryMaxOverdue)); err != nil {
+		log.Warn().Err(err).Msg("startup retry prune failed")
+	}
 
 	// Start the worker pool before anything that submits to it.
 	b.pool = newWorkerPool(ctx, b.cfg.WorkerCount, b.cfg.WorkerBuffer, b.store, b.sinks, b.telemetry, b.health)
@@ -317,8 +319,13 @@ func (b *Bouncer) consumeStream(ctx context.Context, streamErr <-chan error) err
 	}
 }
 
-// handleStreamBatch filters new decisions and queues the survivors.
+// handleStreamBatch filters new decisions and queues the survivors, one job per
+// address: the cooldown allows a single report anyway, and repeats must not take
+// buffer slots from other addresses.
 func (b *Bouncer) handleStreamBatch(data *models.DecisionsStreamResponse) {
+	now := time.Now()
+	var jobs []workerJob
+	jobIndex := make(map[string]int) // address -> index in jobs
 	for _, d := range data.New {
 		if d == nil {
 			continue
@@ -326,14 +333,19 @@ func (b *Bouncer) handleStreamBatch(data *models.DecisionsStreamResponse) {
 		// The scenario is made public-safe here, where the origin is still
 		// known: the report and the retry queue carry only the scenario.
 		origin := ptrStr(d.Origin)
+		duration := ptrStr(d.Duration)
 		dec := &decision.Decision{
-			Action:   "add",
-			Origin:   origin,
-			Scenario: decision.PublicScenario(origin, ptrStr(d.Scenario)),
-			Scope:    ptrStr(d.Scope),
-			Value:    ptrStr(d.Value),
-			Duration: ptrStr(d.Duration),
-			Type:     ptrStr(d.Type),
+			ID:         d.ID,
+			UUID:       d.UUID,
+			Action:     "add",
+			Origin:     origin,
+			Scenario:   decision.PublicScenario(origin, ptrStr(d.Scenario)),
+			Scope:      ptrStr(d.Scope),
+			Value:      ptrStr(d.Value),
+			Duration:   duration,
+			Type:       ptrStr(d.Type),
+			ReceivedAt: now,
+			EndsAt:     now.Add(decision.ParseGoDuration(duration)),
 		}
 
 		metrics.DecisionsProcessed.Inc()
@@ -357,9 +369,27 @@ func (b *Bouncer) handleStreamBatch(data *models.DecisionsStreamResponse) {
 			continue
 		}
 
-		// Enqueue for concurrent processing.
-		if !b.pool.submit(workerJob{d: dec}) {
-			log.Warn().Str("ip", dec.Value).Msg("worker buffer full, decision dropped")
+		// The first poll after a start returns every active decision, also
+		// those an earlier run has already dealt with.
+		if key := dec.Key(); key != "" && b.store.DecisionHandled(key) {
+			metrics.DecisionsSkipped.WithLabelValues("already_handled").Inc()
+			log.Debug().Str("ip", dec.Value).Msg("decision filtered (already handled)")
+			continue
+		}
+
+		// The filters have replaced Value with the canonical address.
+		if i, ok := jobIndex[dec.Value]; ok {
+			jobs[i].add(dec)
+			continue
+		}
+		jobIndex[dec.Value] = len(jobs)
+		jobs = append(jobs, workerJob{d: dec})
+	}
+
+	// Enqueue for concurrent processing.
+	for _, job := range jobs {
+		if !b.pool.submit(job) {
+			log.Warn().Str("ip", job.d.Value).Msg("worker buffer full, decision dropped")
 		}
 	}
 
@@ -406,82 +436,10 @@ func (b *Bouncer) Close() {
 	}
 }
 
-// processDecision runs a single decision through the full filter pipeline
-// (including quota/cooldown) and, if it passes, reports it to all configured
-// sinks. This synchronous path is retained for unit tests in bouncer_test.go.
-func (b *Bouncer) processDecision(
-	ctx context.Context,
-	value, origin, scenario, scope, duration *string,
-	action string,
-) {
-	d := &decision.Decision{
-		Action:   action,
-		Origin:   ptrStr(origin),
-		Scenario: decision.PublicScenario(ptrStr(origin), ptrStr(scenario)),
-		Scope:    ptrStr(scope),
-		Value:    ptrStr(value),
-		Duration: ptrStr(duration),
-	}
-
-	metrics.DecisionsProcessed.Inc()
-
-	log.Debug().
-		Str("ip", d.Value).
-		Str("origin", d.Origin).
-		Str("scenario", d.Scenario).
-		Str("scope", d.Scope).
-		Str("action", d.Action).
-		Msg("decision received")
-
-	reason := decision.Pipeline(b.filters, d)
-	if reason != nil {
-		metrics.DecisionsSkipped.WithLabelValues(reason.Filter).Inc()
-		log.Debug().
-			Str("ip", d.Value).
-			Str("filter", reason.Filter).
-			Str("detail", reason.Detail).
-			Msg("decision filtered")
-		return
-	}
-
-	r := &sink.Report{
-		IP:       d.Value,
-		Scenario: d.Scenario,
-	}
-
-	reported := false
-	for _, s := range b.sinks {
-		if err := s.Report(ctx, r); err != nil {
-			log.Error().Err(err).Str("sink", s.Name()).Str("ip", d.Value).Msg("report failed")
-			continue
-		}
-		log.Info().Str("ip", d.Value).Str("sink", s.Name()).Msg("reported")
-		reported = true
-	}
-
-	if reported {
-		metrics.ReportsSent.Inc()
-		if b.telemetry != nil {
-			b.telemetry.IncProcessed()
-		}
-		if err := b.store.CooldownRecord(d.Value); err != nil {
-			log.Warn().Err(err).Str("ip", d.Value).Msg("failed to record cooldown")
-		}
-		if err := b.store.QuotaRecord(); err != nil {
-			log.Warn().Err(err).Msg("failed to record quota")
-		}
-		metrics.QuotaRemaining.Set(float64(b.store.QuotaRemaining()))
-		log.Info().
-			Int("daily", b.store.QuotaCount()).
-			Int("limit", b.store.QuotaLimit()).
-			Msg("quota updated")
-	}
-}
-
 // runRetryWorker periodically flushes the retry queue, re-submitting
 // rate-limited decisions once their Retry-After window has elapsed.
 func (b *Bouncer) runRetryWorker(ctx context.Context) {
-	b.flushRetryQueue(ctx) // drain immediately on startup in case of crash during retry window
+	b.flushRetryQueue() // drain immediately on startup in case of crash during retry window
 	ticker := time.NewTicker(b.cfg.RetryCheckInterval)
 	defer ticker.Stop()
 	for {
@@ -489,17 +447,15 @@ func (b *Bouncer) runRetryWorker(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			b.flushRetryQueue(ctx)
+			b.flushRetryQueue()
 		}
 	}
 }
 
-// flushRetryQueue dequeues past-due retry entries and re-submits them to the
-// worker pool. The entry is deleted from bbolt before submission so the pool
-// worker does not need to call back into storage on success. The loss window
-// (crash between Delete and pool execution) is sub-millisecond and matches
-// the risk profile of the existing in-memory channel.
-func (b *Bouncer) flushRetryQueue(ctx context.Context) {
+// flushRetryQueue submits due retry entries to the worker pool. An entry stays
+// in the store until a worker knows its outcome, so neither a full queue nor a
+// crash loses it. Entries that fail the retry filters are dropped.
+func (b *Bouncer) flushRetryQueue() {
 	count, err := b.store.RetryCount()
 	if err != nil || count == 0 {
 		return
@@ -510,27 +466,43 @@ func (b *Bouncer) flushRetryQueue(ctx context.Context) {
 		return
 	}
 	for _, e := range entries {
-		if err := b.store.RetryDelete(e.BucketKey); err != nil {
-			log.Warn().Err(err).Str("ip", e.IP).Msg("retry worker: delete failed, skipping")
-			continue
-		}
 		// Retry entries do not record the origin, and an entry queued by an
 		// earlier version can still hold cscli's default reason, so it is
 		// scrubbed here whatever the origin was.
 		d := &decision.Decision{
-			Action:   "add",
-			Origin:   "crowdsec",
-			Scenario: decision.ScrubDefaultReason(e.Scenario),
-			Scope:    "ip",
-			Value:    e.IP,
+			Action:     "add",
+			Origin:     "crowdsec",
+			Scenario:   decision.ScrubDefaultReason(e.Scenario),
+			Scope:      "ip",
+			Value:      e.IP,
+			Type:       e.Type,
+			ReceivedAt: e.ReceivedAt,
 		}
-		if !b.pool.submit(workerJob{d: d, isRetry: true, attempts: e.Attempts}) {
-			metrics.DecisionsSkipped.WithLabelValues("retry_buffer_full").Inc()
-			log.Warn().Str("ip", e.IP).Msg("retry worker: pool buffer full, decision lost")
-		} else {
-			metrics.RetryAttempts.Inc()
+		if reason := decision.Pipeline(b.retryFilters, d); reason != nil {
+			b.dropFilteredRetry(e, reason)
+			continue
+		}
+		job := workerJob{d: d, isRetry: true, attempts: e.Attempts, chargedOn: e.ChargedOn, decisionKeys: e.DecisionKeys}
+		if !b.pool.submitRetry(job) {
+			log.Debug().Msg("retry worker: worker buffer full, the remaining retries wait for the next check")
+			return
 		}
 	}
+}
+
+// dropFilteredRetry removes a queued decision that the current configuration
+// does not allow to be reported.
+func (b *Bouncer) dropFilteredRetry(e storage.RetryRecord, reason *decision.SkipReason) {
+	if err := b.store.RetryDrop(e.BucketKey); err != nil {
+		log.Warn().Err(err).Str("ip", e.IP).Msg("retry worker: could not drop a filtered decision")
+		return
+	}
+	metrics.DecisionsSkipped.WithLabelValues(reason.Filter).Inc()
+	log.Info().
+		Str("ip", e.IP).
+		Str("filter", reason.Filter).
+		Str("detail", reason.Detail).
+		Msg("queued decision dropped")
 }
 
 func lapiUserAgent(version string) string {
