@@ -186,6 +186,48 @@ func TestProcessJob_RetryWithoutEntryIsNotSent(t *testing.T) {
 	assert.Equal(t, 1, store.QuotaCount())
 }
 
+// The cooldown of the first attempt has expired by the time the retry is sent.
+func TestProcessJob_RetryOutcomeStartsCooldown(t *testing.T) {
+	tests := []struct {
+		name     string
+		outcome  error
+		cooldown bool
+	}{
+		{"accepted", nil, true},
+		{"duplicate", sink.ErrDuplicate, true},
+		{"rejected", sink.ErrPermanent{Err: errors.New("422")}, false},
+		{"failed", errors.New("503"), false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			store := storage.NewMemStore(100, time.Hour)
+			p := newOutcomePool(store, &errSink{err: tt.outcome})
+			p.processJob(context.Background(), dueRetryJob(t, store, storage.RetryRecord{IP: "203.0.113.42", Attempts: 1}))
+			assert.Equal(t, tt.cooldown, !store.CooldownAllow("203.0.113.42"))
+
+			cs := &countingSink{}
+			p.sinks = []sink.Sink{cs}
+			p.processJob(context.Background(), workerJob{d: makeDecision("203.0.113.42")})
+			assert.Equal(t, !tt.cooldown, cs.count() == 1, "a new decision right after the retry")
+		})
+	}
+}
+
+// cooldownErrStore fails CooldownRecord and otherwise behaves like MemStore.
+type cooldownErrStore struct{ *storage.MemStore }
+
+func (cooldownErrStore) CooldownRecord(string) error { return errors.New("disk full") }
+
+func TestProcessJob_DeliveredRetryIsDoneWithoutCooldown(t *testing.T) {
+	store := cooldownErrStore{storage.NewMemStore(100, time.Minute)}
+	cs := &countingSink{}
+
+	newOutcomePool(store, cs).processJob(context.Background(), dueRetryJob(t, store, storage.RetryRecord{IP: "203.0.113.42", Attempts: 1}))
+
+	assert.Equal(t, 1, cs.count())
+	assert.Zero(t, retryCount(t, store))
+}
+
 func TestProcessJob_RetryQuota(t *testing.T) {
 	today := storage.QuotaDate(time.Now())
 	tests := []struct {

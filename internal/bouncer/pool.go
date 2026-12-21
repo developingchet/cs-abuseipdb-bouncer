@@ -207,22 +207,25 @@ func (p *workerPool) processJob(ctx context.Context, job workerJob) {
 		Scenario: d.Scenario,
 	}
 
-	reported := false
-	var retryDelay time.Duration
+	var result reportOutcome
 	for _, s := range p.sinks {
-		ok, delay := p.reportTo(ctx, s, r, job.attempts)
-		reported = reported || ok
-		retryDelay = max(retryDelay, delay)
+		o := p.reportTo(ctx, s, r, job.attempts)
+		result.accepted = result.accepted || o.accepted
+		result.duplicate = result.duplicate || o.duplicate
+		result.retryDelay = max(result.retryDelay, o.retryDelay)
 	}
 
-	if retryDelay == 0 {
+	if job.isRetry && (result.accepted || result.duplicate) {
+		p.restartCooldown(d.Value)
+	}
+	if result.retryDelay == 0 {
 		p.endRetry(d.Value)
 	}
-	if retryDelay == 0 || p.scheduleRetry(job, retryDelay) {
+	if result.retryDelay == 0 || p.scheduleRetry(job, result.retryDelay) {
 		p.markHandled(job)
 	}
 
-	if reported {
+	if result.accepted {
 		metrics.ReportsSent.Inc()
 		metrics.QuotaRemaining.Set(float64(p.store.QuotaRemaining()))
 		if p.counter != nil {
@@ -318,6 +321,14 @@ func nextQuotaDay(t time.Time) time.Time {
 	return t.UTC().Truncate(24 * time.Hour).Add(24 * time.Hour)
 }
 
+// restartCooldown starts the cooldown for ip again after a retry. The one set
+// on the first attempt can have expired by the time the report is delivered.
+func (p *workerPool) restartCooldown(ip string) {
+	if err := p.store.CooldownRecord(ip); err != nil {
+		log.Warn().Err(err).Str("ip", ip).Msg("could not start the cooldown after a retry; a new decision may be reported too soon")
+	}
+}
+
 // endRetry removes the queue entry for ip once a report for it needs no
 // further attempt. For a fresh decision that is an entry an earlier decision
 // left behind, which would only send a second report. If the entry cannot be
@@ -340,10 +351,15 @@ func (p *workerPool) markHandled(job workerJob) {
 	}
 }
 
-// reportTo sends r to one sink and classifies the outcome. It returns whether
-// the report was accepted and, when it should be retried, the delay before
-// the next attempt (0 = do not retry).
-func (p *workerPool) reportTo(ctx context.Context, s sink.Sink, r *sink.Report, attempt int) (bool, time.Duration) {
+// reportOutcome is the result of sending one report.
+type reportOutcome struct {
+	accepted   bool
+	duplicate  bool          // refused because the address was reported recently
+	retryDelay time.Duration // delay before the next attempt, 0 = do not retry
+}
+
+// reportTo sends r to one sink and classifies the outcome.
+func (p *workerPool) reportTo(ctx context.Context, s sink.Sink, r *sink.Report, attempt int) reportOutcome {
 	err := s.Report(ctx, r)
 	var rl sink.ErrRateLimit
 	var perm sink.ErrPermanent
@@ -353,40 +369,40 @@ func (p *workerPool) reportTo(ctx context.Context, s sink.Sink, r *sink.Report, 
 		p.health.recordSinkOK()
 		metrics.LastReportSuccess.SetToCurrentTime()
 		log.Info().Str("ip", r.IP).Str("sink", s.Name()).Msg("reported")
-		return true, 0
+		return reportOutcome{accepted: true}
 
 	case errors.Is(err, sink.ErrDuplicate):
 		p.health.recordSinkOK()
 		metrics.DecisionsSkipped.WithLabelValues("duplicate").Inc()
 		log.Debug().Str("ip", r.IP).Str("sink", s.Name()).Msg("already reported within the upstream dedup window")
-		return false, 0
+		return reportOutcome{duplicate: true}
 
 	case errors.Is(err, sink.ErrWhitelisted):
 		p.health.recordSinkOK()
 		metrics.DecisionsSkipped.WithLabelValues("abuseipdb_whitelisted").Inc()
 		log.Info().Str("ip", r.IP).Str("sink", s.Name()).Msg("skipped: whitelisted by AbuseIPDB")
 		p.releaseQuota(r.IP)
-		return false, 0
+		return reportOutcome{}
 
 	case errors.As(err, &rl):
 		p.health.recordSinkOK()
-		return false, max(rl.RetryAfter, time.Second)
+		return reportOutcome{retryDelay: max(rl.RetryAfter, time.Second)}
 
 	case errors.As(err, &perm):
 		p.health.recordSinkOK()
 		metrics.DecisionsSkipped.WithLabelValues("rejected").Inc()
 		log.Error().Err(err).Str("sink", s.Name()).Str("ip", r.IP).Msg("report rejected -- dropped")
-		return false, 0
+		return reportOutcome{}
 
 	case ctx.Err() != nil:
 		// Shutting down: keep the decision for the next start.
 		log.Warn().Err(err).Str("sink", s.Name()).Str("ip", r.IP).Msg("report interrupted by shutdown")
-		return false, shutdownRetryDelay
+		return reportOutcome{retryDelay: shutdownRetryDelay}
 
 	default:
 		p.health.recordSinkFailure()
 		log.Error().Err(err).Str("sink", s.Name()).Str("ip", r.IP).Msg("report failed")
-		return false, transientRetryDelay(attempt)
+		return reportOutcome{retryDelay: transientRetryDelay(attempt)}
 	}
 }
 
