@@ -127,4 +127,5 @@ func TestOpen_DatabaseWithoutHandledBucket(t *testing.T) {
 	require.Len(t, due, 1)
 	assert.Equal(t, "203.0.113.42", due[0].IP)
 	assert.Equal(t, 2, due[0].Attempts)
+	assert.True(t, due[0].ReceivedAt.IsZero())
 }

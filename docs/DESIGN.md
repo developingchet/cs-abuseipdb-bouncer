@@ -312,7 +312,7 @@ There is deliberately no active health probe on the interface: for AbuseIPDB any
 
 AbuseIPDB is the first and only implementation. The interface exists to support future reporters (Slack alerts, webhook POST, MISP feed, custom SIEM) without modifying the bouncer's event loop.
 
-Sinks own their own category mapping. The `Report` struct carries only `IP`, `DecisionID`, `Scenario`, and `Duration` -- the AbuseIPDB sink translates `Scenario` to category IDs internally. A hypothetical Slack sink would format a different message from the same input.
+Sinks own their own category mapping. The `Report` struct carries only `IP`, `DecisionID`, `Scenario`, `Duration` and, for a queued report, `ReceivedAt` -- the AbuseIPDB sink translates `Scenario` to category IDs internally. A hypothetical Slack sink would format a different message from the same input.
 
 ---
 
@@ -350,10 +350,10 @@ This atomic check-and-set eliminates the TOCTOU race present in the earlier sepa
 **Value:** JSON-encoded struct
 
 ```json
-{"ip": "203.0.113.42", "scenario": "crowdsecurity/ssh-bf", "type": "ban", "retry_after": 1739837130, "attempts": 1, "charged_on": "2026-02-17", "decisions": ["uuid:7b1c4b0e-64a1-4d39-9f2e-0c4c1d1f0a77"]}
+{"ip": "203.0.113.42", "scenario": "crowdsecurity/ssh-bf", "type": "ban", "received_at": 1739837070, "retry_after": 1739837130, "attempts": 1, "charged_on": "2026-02-17", "decisions": ["uuid:7b1c4b0e-64a1-4d39-9f2e-0c4c1d1f0a77"]}
 ```
 
-`ip` keeps the original value for the AbuseIPDB call, `retry_after` is the Unix time the entry becomes due, and `attempts` counts the delivery attempts already made. `type` is the decision type, `charged_on` the UTC day whose quota paid for the report, and `decisions` the keys, in the `handled` bucket, of the decisions the report covers. Versions up to v2.6.0 did not write these three fields; an entry without them is still delivered. Enqueuing an IP that is already queued replaces its entry.
+`ip` keeps the original value for the AbuseIPDB call, `retry_after` is the Unix time the entry becomes due, and `attempts` counts the delivery attempts already made. `type` is the decision type, `received_at` the Unix time the decision was first received, `charged_on` the UTC day whose quota paid for the report, and `decisions` the keys, in the `handled` bucket, of the decisions the report covers. Versions up to v2.6.0 did not write these four fields; an entry without them is still delivered. Enqueuing an IP that is already queued replaces its entry.
 
 The retry worker submits due entries to the worker pool every `RETRY_CHECK_INTERVAL` and once at startup. An entry stays in the bucket until a worker knows its outcome, so a full channel, a crash or a kill does not lose it; in return, a crash between the report and the delete can send one report twice. The pool remembers which entries it is working on, so a slow report is not submitted again at the next check.
 
@@ -418,6 +418,7 @@ flowchart TD
 Key decisions (checked against https://docs.abuseipdb.com/):
 - AbuseIPDB rejects a repeat report of the same IP within 15 minutes with **429**, not 422. It is recognised by its message and dropped: resending cannot succeed.
 - 422 is AbuseIPDB's validation error (bad IP, bad categories). It is a real failure and is logged at error level, not counted as a sent report.
+- The optional `timestamp` field dates a report. It is sent only for reports from the retry queue, which can be hours late, with the time the decision was first received. It is left out when that time is unknown (entries queued by v2.6.0 or earlier), in the future, or more than 58 days ago, because AbuseIPDB accepts only the last two months. If AbuseIPDB still answers 422, for example because the host clock runs ahead, the report is sent once more without the field, since a wrong date must not lose it. New decisions carry no timestamp: the LAPI sends only the time a decision has left, not when it was made, so the first start reports the bans that are already active with the current time.
 - For other 429s the wait comes from the `Retry-After` header (seconds), falling back to `X-RateLimit-Reset` (epoch of the daily reset), then an "in N seconds" hint in the body, then 60 s; capped at 24 h. The client never sleeps on 429 — the worker pool persists the decision to the retry queue.
 - 401 is not retried in-line, but the pool queues the decision with backoff: once the key is fixed and the container restarted, queued reports are delivered. The sixth attempt is the last (about half an hour of backoff), so when the key is fixed later, only the decisions that are still active at the restart are reported.
 - Network errors, 5xx responses and any other unexpected status retry in-line with a doubling backoff (5 s, 10 s); if all three attempts fail, the pool queues the decision.

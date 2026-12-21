@@ -8,16 +8,17 @@ import (
 
 // Decision represents a CrowdSec LAPI decision.
 type Decision struct {
-	ID       int64     `json:"id"`
-	UUID     string    `json:"uuid"`
-	Action   string    `json:"action"`
-	Origin   string    `json:"origin"`
-	Scenario string    `json:"scenario"`
-	Scope    string    `json:"scope"`
-	Value    string    `json:"value"`
-	Duration string    `json:"duration"`
-	Type     string    `json:"type"`
-	EndsAt   time.Time `json:"ends_at"`
+	ID         int64     `json:"id"`
+	UUID       string    `json:"uuid"`
+	Action     string    `json:"action"`
+	Origin     string    `json:"origin"`
+	Scenario   string    `json:"scenario"`
+	Scope      string    `json:"scope"`
+	Value      string    `json:"value"`
+	Duration   string    `json:"duration"`
+	Type       string    `json:"type"`
+	ReceivedAt time.Time `json:"received_at"` // when the bouncer first received it; the LAPI sends no start time
+	EndsAt     time.Time `json:"ends_at"`
 }
 
 // Key identifies the decision across LAPI polls and restarts: by its UUID

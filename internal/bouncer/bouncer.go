@@ -335,16 +335,17 @@ func (b *Bouncer) handleStreamBatch(data *models.DecisionsStreamResponse) {
 		origin := ptrStr(d.Origin)
 		duration := ptrStr(d.Duration)
 		dec := &decision.Decision{
-			ID:       d.ID,
-			UUID:     d.UUID,
-			Action:   "add",
-			Origin:   origin,
-			Scenario: decision.PublicScenario(origin, ptrStr(d.Scenario)),
-			Scope:    ptrStr(d.Scope),
-			Value:    ptrStr(d.Value),
-			Duration: duration,
-			Type:     ptrStr(d.Type),
-			EndsAt:   now.Add(decision.ParseGoDuration(duration)),
+			ID:         d.ID,
+			UUID:       d.UUID,
+			Action:     "add",
+			Origin:     origin,
+			Scenario:   decision.PublicScenario(origin, ptrStr(d.Scenario)),
+			Scope:      ptrStr(d.Scope),
+			Value:      ptrStr(d.Value),
+			Duration:   duration,
+			Type:       ptrStr(d.Type),
+			ReceivedAt: now,
+			EndsAt:     now.Add(decision.ParseGoDuration(duration)),
 		}
 
 		metrics.DecisionsProcessed.Inc()
@@ -469,12 +470,13 @@ func (b *Bouncer) flushRetryQueue() {
 		// earlier version can still hold cscli's default reason, so it is
 		// scrubbed here whatever the origin was.
 		d := &decision.Decision{
-			Action:   "add",
-			Origin:   "crowdsec",
-			Scenario: decision.ScrubDefaultReason(e.Scenario),
-			Scope:    "ip",
-			Value:    e.IP,
-			Type:     e.Type,
+			Action:     "add",
+			Origin:     "crowdsec",
+			Scenario:   decision.ScrubDefaultReason(e.Scenario),
+			Scope:      "ip",
+			Value:      e.IP,
+			Type:       e.Type,
+			ReceivedAt: e.ReceivedAt,
 		}
 		if reason := decision.Pipeline(b.retryFilters, d); reason != nil {
 			b.dropFilteredRetry(e, reason)

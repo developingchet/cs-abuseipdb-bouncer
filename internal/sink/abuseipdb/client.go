@@ -37,6 +37,11 @@ const (
 	httpResponseBufSize   = 4096
 	defaultRetryAfterSecs = 60
 	maxRetryAfter         = 24 * time.Hour
+	// AbuseIPDB refuses a report dated more than two months ago, and the
+	// shortest two months have 59 days.
+	maxTimestampAge = 58 * 24 * time.Hour
+	// timestampFormat is ISO 8601 with a numeric offset, also for UTC.
+	timestampFormat = "2006-01-02T15:04:05-07:00"
 )
 
 // reportTimeout bounds a single /report request.
@@ -140,19 +145,33 @@ func (c *Client) Report(ctx context.Context, r *sink.Report) error {
 		Str("cats", catStr).
 		Msg("reporting")
 
-	err := c.reportWithRetry(ctx, ip, catStr, comment)
-	if err != nil {
-		return err
+	timestamp := reportTimestamp(r.ReceivedAt, time.Now())
+	err := c.reportWithRetry(ctx, ip, catStr, comment, timestamp)
+	var perm sink.ErrPermanent
+	if timestamp != "" && errors.As(err, &perm) {
+		// A host clock that runs ahead can put the time in AbuseIPDB's future.
+		// The report matters more than its date.
+		log.Warn().Str("ip", ip).Str("timestamp", timestamp).Msg("sending the report again without its timestamp")
+		err = c.reportWithRetry(ctx, ip, catStr, comment, "")
 	}
-
-	return nil
+	return err
 }
 
-func (c *Client) reportWithRetry(ctx context.Context, ip, categories, comment string) error {
+// reportTimestamp formats receivedAt as the timestamp of a report. It returns
+// "", which makes AbuseIPDB use the time of the request, when the time is not
+// known or AbuseIPDB would refuse it.
+func reportTimestamp(receivedAt, now time.Time) string {
+	if receivedAt.IsZero() || receivedAt.After(now) || now.Sub(receivedAt) > maxTimestampAge {
+		return ""
+	}
+	return receivedAt.UTC().Format(timestampFormat)
+}
+
+func (c *Client) reportWithRetry(ctx context.Context, ip, categories, comment, timestamp string) error {
 	backoff := c.initialBackoff
 
 	for attempt := 1; attempt <= c.maxRetries; attempt++ {
-		code, header, body, err := c.doReport(ctx, ip, categories, comment)
+		code, header, body, err := c.doReport(ctx, ip, categories, comment, timestamp)
 		if err != nil {
 			// A cancelled parent context is a shutdown, not an API error.
 			if errors.Is(err, context.DeadlineExceeded) {
@@ -233,11 +252,14 @@ func (c *Client) reportWithRetry(ctx context.Context, ip, categories, comment st
 	return fmt.Errorf("all %d attempts exhausted for ip=%s", c.maxRetries, ip)
 }
 
-func (c *Client) doReport(ctx context.Context, ip, categories, comment string) (int, http.Header, []byte, error) {
+func (c *Client) doReport(ctx context.Context, ip, categories, comment, timestamp string) (int, http.Header, []byte, error) {
 	form := url.Values{
 		"ip":         {ip},
 		"categories": {categories},
 		"comment":    {comment},
+	}
+	if timestamp != "" {
+		form.Set("timestamp", timestamp)
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, reportTimeout)

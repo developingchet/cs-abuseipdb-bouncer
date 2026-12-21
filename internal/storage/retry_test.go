@@ -20,7 +20,7 @@ func eachStore(t *testing.T, test func(t *testing.T, s Store)) {
 func TestRetryRecord_RoundTrip(t *testing.T) {
 	eachStore(t, func(t *testing.T, s Store) {
 		rec := RetryRecord{
-			IP: "2001:db8::1", Scenario: "crowdsecurity/ssh-bf", Type: "ban",
+			IP: "2001:db8::1", Scenario: "crowdsecurity/ssh-bf", Type: "ban", ReceivedAt: time.Unix(1771360200, 0),
 			Attempts: 2, ChargedOn: "2026-02-17", DecisionKeys: []string{"uuid:a", "uuid:b"},
 		}
 		require.NoError(t, s.RetryEnqueue(rec, time.Now()))
@@ -29,6 +29,17 @@ func TestRetryRecord_RoundTrip(t *testing.T) {
 		require.NoError(t, err)
 		rec.BucketKey = "2001_db8__1"
 		assert.Equal(t, []RetryRecord{rec}, got)
+	})
+}
+
+func TestRetryRecord_UnknownReceiptTimeStaysZero(t *testing.T) {
+	eachStore(t, func(t *testing.T, s Store) {
+		require.NoError(t, s.RetryEnqueue(RetryRecord{IP: "203.0.113.42"}, time.Now()))
+
+		got, err := s.RetryDequeue(time.Now(), 10)
+		require.NoError(t, err)
+		require.Len(t, got, 1)
+		assert.True(t, got[0].ReceivedAt.IsZero())
 	})
 }
 

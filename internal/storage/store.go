@@ -121,23 +121,30 @@ func excessDecisions(handled []handledDecision) []handledDecision {
 	return handled[:excess]
 }
 
-// RetryRecord is a single entry of the retry queue. Type, ChargedOn and
-// DecisionKeys are empty in entries queued by versions that did not store them.
+// RetryRecord is a single entry of the retry queue. Type, ReceivedAt, ChargedOn
+// and DecisionKeys are empty in entries queued by versions that did not store
+// them.
 type RetryRecord struct {
 	BucketKey    string // sanitized key the entry is stored under
 	IP           string // original unsanitized IP for the HTTP call
 	Scenario     string
-	Type         string   // decision type (ban, captcha, ...)
-	Attempts     int      // delivery attempts already made, so callers can cap them
-	ChargedOn    string   // QuotaDate of the day whose quota paid for the report
-	DecisionKeys []string // keys, passed to MarkDecisionsHandled, of the decisions the report covers
+	Type         string    // decision type (ban, captcha, ...)
+	ReceivedAt   time.Time // when the decision was first received, to the second
+	Attempts     int       // delivery attempts already made, so callers can cap them
+	ChargedOn    string    // QuotaDate of the day whose quota paid for the report
+	DecisionKeys []string  // keys, passed to MarkDecisionsHandled, of the decisions the report covers
 }
 
 func (r RetryRecord) entry(retryAfter time.Time) retryEntry {
+	var receivedAt int64
+	if !r.ReceivedAt.IsZero() {
+		receivedAt = r.ReceivedAt.Unix()
+	}
 	return retryEntry{
 		IP:           r.IP,
 		Scenario:     r.Scenario,
 		Type:         r.Type,
+		ReceivedAt:   receivedAt,
 		RetryAfter:   retryAfter.Unix(),
 		Attempts:     r.Attempts,
 		ChargedOn:    r.ChargedOn,

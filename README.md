@@ -28,7 +28,7 @@ This bouncer connects directly to the CrowdSec Local API and reports new decisio
 - Health endpoints (`/healthz`, `/readyz`) driven by the last successful LAPI pull and AbuseIPDB call — probes never touch `state.db` and never spend API quota
 - State persists across container restarts via named Docker volume
 - Structured JSON logging compatible with Loki, Splunk, and other SIEM tools
-- Minimal reports -- each one carries only the IP address, its categories and a scenario comment (see [Data Sent to AbuseIPDB](#data-sent-to-abuseipdb))
+- Minimal reports -- each one carries only the IP address, its categories and a scenario comment, plus the time the decision was received if the report had to be queued (see [Data Sent to AbuseIPDB](#data-sent-to-abuseipdb))
 
 **Security properties:**
 
@@ -238,13 +238,16 @@ These decisions are intentionally never reported:
 
 ## Data Sent to AbuseIPDB
 
-Each report is a `POST /api/v2/report`, authenticated with your API key in the `Key` header, carrying three form fields and no other decision fields or log content:
+Each report is a `POST /api/v2/report`, authenticated with your API key in the `Key` header, carrying these form fields and no other decision fields or log content:
 
 | Field | Example | Source |
 |---|---|---|
 | `ip` | `203.0.113.42` | The decision's IP address |
 | `categories` | `22,18` | Mapped from the scenario (see [Scenario Mapping](#scenario-mapping)) |
 | `comment` | `CrowdSec detection \| scenario: ssh-bf` | The decision's scenario, without the author prefix up to the last `/` |
+| `timestamp` | `2026-02-17T20:30:00+00:00` | Only on reports from the retry queue: when the bouncer first received the decision |
+
+AbuseIPDB dates a report without `timestamp` with the time it arrives. A new decision is reported as soon as it is received, so its report has none. The LAPI does not send the time a decision was made, only the time it has left. The bans that are already active when the bouncer starts for the first time are therefore reported with the current time, although they can be hours or days old.
 
 By default every decision type that passes the filters is reported, not only bans: captcha and throttle decisions are reported the same way. Set `REPORT_DECISION_TYPES=ban` to report bans only, or list the types to report (`ban,captcha`).
 
@@ -262,7 +265,7 @@ State is stored in a single `state.db` file (bbolt embedded database) inside `DA
 |---|---|---|
 | `quota` | `today` | JSON, for example `{"count":42,"date":"2026-02-17"}` |
 | `cooldown` | The IP address; IPv6 colons become underscores (`2001:db8::1` is stored as `2001_db8__1`) | Cooldown expiry as a big-endian int64 Unix timestamp |
-| `retry` | Same as `cooldown` | JSON, for example `{"ip":"203.0.113.42","scenario":"crowdsecurity/ssh-bf","type":"ban","retry_after":1739837130,"attempts":1,"charged_on":"2026-02-17","decisions":["uuid:<uuid>"]}` |
+| `retry` | Same as `cooldown` | JSON, for example `{"ip":"203.0.113.42","scenario":"crowdsecurity/ssh-bf","type":"ban","received_at":1739837070,"retry_after":1739837130,"attempts":1,"charged_on":"2026-02-17","decisions":["uuid:<uuid>"]}` |
 | `handled` | Decision UUID (`uuid:<uuid>`), or ID and IP (`id:<id>:<ip>`) from an LAPI that sends no UUID | Unix time the decision ends (8 bytes, big-endian) |
 
 Volume mount: `bouncer-state:/data`

@@ -204,6 +204,45 @@ func TestHandleStreamBatch_OutcomeCoversEveryDecisionForTheAddress(t *testing.T)
 	})
 }
 
+// A report sent at once is dated by AbuseIPDB. One that was queued carries the
+// time its decision was first received, however often it is queued again.
+func TestReport_ReceiptTimeOnlyFromRetryQueue(t *testing.T) {
+	const ip = "203.0.113.42"
+	store := storage.NewMemStore(1000, time.Hour)
+	start := time.Now().Truncate(time.Second)
+
+	fs := &failingFakeSink{}
+	b := newBatchBouncer(store, fs, 1, 16)
+	b.handleStreamBatch(streamBatch(batchDecision{1, ip, "crowdsec", "crowdsecurity/ssh-bf", "4h"}))
+	b.pool.stop()
+	require.Len(t, fs.reports, 1)
+	assert.True(t, fs.reports[0].ReceivedAt.IsZero())
+
+	receivedAt := dueRetries(t, store)[0].ReceivedAt
+	assert.WithinRange(t, receivedAt, start, time.Now())
+
+	// The entry was queued two hours ago.
+	rec := dueRetries(t, store)[0]
+	rec.ReceivedAt = receivedAt.Add(-2 * time.Hour)
+	for range 2 {
+		require.NoError(t, store.RetryEnqueue(rec, time.Now().Add(-time.Second)))
+		b = newBatchBouncer(store, fs, 1, 16)
+		b.flushRetryQueue()
+		b.pool.stop()
+		assert.True(t, fs.reports[len(fs.reports)-1].ReceivedAt.Equal(receivedAt.Add(-2*time.Hour)))
+		rec = dueRetries(t, store)[0]
+	}
+	assert.Len(t, fs.reports, 3)
+}
+
+// failingFakeSink records every report and refuses it.
+type failingFakeSink struct{ fakeSink }
+
+func (s *failingFakeSink) Report(_ context.Context, r *sink.Report) error {
+	s.reports = append(s.reports, r)
+	return errors.New("503")
+}
+
 // Giving up on a queued report gives all the decisions it covers another
 // chance after a restart.
 func TestProcessJob_RetryQueueCoversEveryDecisionForTheAddress(t *testing.T) {

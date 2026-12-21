@@ -96,6 +96,7 @@ func (job workerJob) retryRecord() storage.RetryRecord {
 		IP:           job.d.Value,
 		Scenario:     job.d.Scenario,
 		Type:         job.d.Type,
+		ReceivedAt:   job.d.ReceivedAt,
 		Attempts:     job.attempts,
 		ChargedOn:    job.chargedOn,
 		DecisionKeys: job.decisionKeys,
@@ -205,6 +206,9 @@ func (p *workerPool) processJob(ctx context.Context, job workerJob) {
 	r := &sink.Report{
 		IP:       d.Value,
 		Scenario: d.Scenario,
+	}
+	if job.isRetry {
+		r.ReceivedAt = d.ReceivedAt
 	}
 
 	var result reportOutcome

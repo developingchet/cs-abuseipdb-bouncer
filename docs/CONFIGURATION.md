@@ -450,6 +450,7 @@ Each decision is attempted at most 6 times in total, then dropped (`cs_abuseipdb
 
 - **Filters:** `IP_WHITELIST`, `REPORT_DECISION_TYPES` and the private-range check apply again before a queued decision is sent. One that no longer passes is removed from the queue and counted under the filter's name. Entries queued by v2.6.0 or earlier have no decision type and are not checked against `REPORT_DECISION_TYPES`.
 - **Daily quota:** a retry on the same UTC day uses the quota unit charged on the first attempt. A retry on a later day is charged to that day. When `ABUSEIPDB_DAILY_LIMIT` is already used up, the entry waits for the next UTC midnight, which does not count as an attempt.
+- **Report time:** a queued report is sent with the time the decision was first received, so AbuseIPDB does not date it with the time of the retry.
 - **Newer decisions:** a queued entry is removed when a newer decision for the same IP is reported first.
 - **Cooldown:** a retry that AbuseIPDB accepts, or refuses as a duplicate, starts the `COOLDOWN_DURATION` of its IP again.
 - **State volume:** each attempt is recorded in `state.db` before the report is sent. While the file cannot be written, for example because the volume is full, nothing is sent: queued reports stay in the queue (`could not record a retry attempt` in the log), and new decisions are dropped (`admission error`).

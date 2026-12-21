@@ -42,18 +42,24 @@ type retryEntry struct {
 	IP           string   `json:"ip"` // original IP (may differ from key due to sanitization)
 	Scenario     string   `json:"scenario"`
 	Type         string   `json:"type,omitempty"`
-	RetryAfter   int64    `json:"retry_after"` // Unix timestamp
+	ReceivedAt   int64    `json:"received_at,omitempty"` // Unix timestamp, 0 = unknown
+	RetryAfter   int64    `json:"retry_after"`           // Unix timestamp
 	Attempts     int      `json:"attempts"`
 	ChargedOn    string   `json:"charged_on,omitempty"`
 	DecisionKeys []string `json:"decisions,omitempty"`
 }
 
 func (e retryEntry) record(bucketKey string) RetryRecord {
+	var receivedAt time.Time
+	if e.ReceivedAt != 0 {
+		receivedAt = time.Unix(e.ReceivedAt, 0)
+	}
 	return RetryRecord{
 		BucketKey:    bucketKey,
 		IP:           e.IP,
 		Scenario:     e.Scenario,
 		Type:         e.Type,
+		ReceivedAt:   receivedAt,
 		Attempts:     e.Attempts,
 		ChargedOn:    e.ChargedOn,
 		DecisionKeys: e.DecisionKeys,
