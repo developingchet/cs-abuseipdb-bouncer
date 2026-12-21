@@ -492,6 +492,21 @@ func TestBuildPreQueueFilters_Whitelist(t *testing.T) {
 		assert.Nil(t, reason)
 	})
 
+	t.Run("IPv4-mapped whitelist entry matches", func(t *testing.T) {
+		t.Setenv("CROWDSEC_LAPI_URL", "http://127.0.0.1:8080")
+		t.Setenv("CROWDSEC_LAPI_KEY", "test-key")
+		t.Setenv("ABUSEIPDB_API_KEY", "test-key")
+		t.Setenv("IP_WHITELIST", "::ffff:203.0.113.42")
+		cfg, err := config.Load()
+		require.NoError(t, err)
+		filters := buildPreQueueFilters(cfg)
+		for _, ip := range []string{"203.0.113.42", "::ffff:203.0.113.42"} {
+			reason := decision.Pipeline(filters, validDec(ip))
+			require.NotNil(t, reason, ip)
+			assert.Equal(t, "whitelist", reason.Filter)
+		}
+	})
+
 	t.Run("empty whitelist does not filter any IP", func(t *testing.T) {
 		cfg := &config.Config{} // Whitelist is nil — filter not added
 		filters := buildPreQueueFilters(cfg)

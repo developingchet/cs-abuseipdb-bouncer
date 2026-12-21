@@ -549,6 +549,22 @@ func TestParseIPWhitelist(t *testing.T) {
 			input: "2001:db8::/32",
 			want:  []netip.Prefix{netip.MustParsePrefix("2001:db8::/32")},
 		},
+		{
+			name:  "IPv4-mapped address",
+			input: "::ffff:203.0.113.42",
+			want:  []netip.Prefix{netip.MustParsePrefix("203.0.113.42/32")},
+		},
+		{
+			name:  "IPv4-mapped CIDR with host bits",
+			input: "::ffff:203.0.113.5/120",
+			want:  []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")},
+		},
+		{
+			name:        "IPv4-mapped CIDR wider than the mapped range",
+			input:       "::ffff:203.0.113.0/95",
+			wantErr:     true,
+			errContains: []string{"::ffff:203.0.113.0/95"},
+		},
 	}
 
 	for _, tt := range tests {
@@ -925,32 +941,6 @@ func TestLoad_QuotedEnvVars(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "/legacy/state", cfg.DataDir)
 	})
-}
-
-func TestEnvBool(t *testing.T) {
-	tests := []struct {
-		input    string
-		expected bool
-	}{
-		{"true", true},
-		{"TRUE", true},
-		{"True", true},
-		{"1", true},
-		{"yes", true},
-		{"false", false},
-		{"FALSE", false},
-		{"0", false},
-		{"no", false},
-		{"", false},
-		{"garbage", false},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.input, func(t *testing.T) {
-			t.Setenv("TEST_BOOL", tt.input)
-			assert.Equal(t, tt.expected, envBool("TEST_BOOL", false))
-		})
-	}
 }
 
 func TestParseDecisionTypes(t *testing.T) {

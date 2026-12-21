@@ -323,6 +323,8 @@ func (c *Config) validate() error {
 // parseIPWhitelist parses a comma-separated list of IPs and CIDRs into a slice
 // of netip.Prefix. Single IPs are promoted to /32 (IPv4) or /128 (IPv6).
 // Host bits in CIDR notation are masked (e.g. 192.0.2.5/24 → 192.0.2.0/24).
+// IPv4-mapped IPv6 entries (::ffff:192.0.2.5) become their IPv4 form, which is
+// how decision addresses are compared.
 // Returns an error listing all invalid entries if any are found.
 func parseIPWhitelist(raw string) ([]netip.Prefix, error) {
 	parts := strings.Split(raw, ",")
@@ -334,29 +336,47 @@ func parseIPWhitelist(raw string) ([]netip.Prefix, error) {
 			continue
 		}
 		if strings.Contains(p, "/") {
-			pfx, err := netip.ParsePrefix(p)
+			pfx, err := parseWhitelistPrefix(p)
 			if err != nil {
 				bad = append(bad, p)
 				continue
 			}
-			prefixes = append(prefixes, pfx.Masked())
+			prefixes = append(prefixes, pfx)
 		} else {
 			addr, err := netip.ParseAddr(p)
 			if err != nil {
 				bad = append(bad, p)
 				continue
 			}
-			bits := 32
-			if addr.Is6() {
-				bits = 128
-			}
-			prefixes = append(prefixes, netip.PrefixFrom(addr, bits))
+			addr = addr.Unmap()
+			prefixes = append(prefixes, netip.PrefixFrom(addr, addr.BitLen()))
 		}
 	}
 	if len(bad) > 0 {
 		return nil, fmt.Errorf("invalid entries: %s", strings.Join(bad, ", "))
 	}
 	return prefixes, nil
+}
+
+// mappedPrefixBits is the length of ::ffff:0:0/96, the range that holds the
+// IPv4-mapped IPv6 addresses.
+const mappedPrefixBits = 96
+
+// parseWhitelistPrefix parses a CIDR with its host bits masked. A prefix of
+// IPv4-mapped addresses is returned as the IPv4 prefix; one shorter than /96
+// has no IPv4 form and is rejected.
+func parseWhitelistPrefix(s string) (netip.Prefix, error) {
+	pfx, err := netip.ParsePrefix(s)
+	if err != nil {
+		return netip.Prefix{}, err
+	}
+	if pfx.Addr().Is4In6() {
+		if pfx.Bits() < mappedPrefixBits {
+			return netip.Prefix{}, fmt.Errorf("prefix %s is wider than the IPv4-mapped range", s)
+		}
+		pfx = netip.PrefixFrom(pfx.Addr().Unmap(), pfx.Bits()-mappedPrefixBits)
+	}
+	return pfx.Masked(), nil
 }
 
 // allDecisionTypes is the REPORT_DECISION_TYPES value that reports every
@@ -429,19 +449,6 @@ func resolveFileSecret(envKey string) (string, error) {
 		return "", fmt.Errorf("config: %s %q could not be read: %w", fileKey, path, err)
 	}
 	return strings.TrimSpace(string(b)), nil
-}
-
-// envBool is kept for the TestEnvBool test.
-func envBool(key string, fallback bool) bool {
-	v := strings.TrimSpace(strings.ToLower(os.Getenv(key)))
-	switch v {
-	case "true", "1", "yes":
-		return true
-	case "false", "0", "no":
-		return false
-	default:
-		return fallback
-	}
 }
 
 func validateReadableFile(path string, envName string) error {

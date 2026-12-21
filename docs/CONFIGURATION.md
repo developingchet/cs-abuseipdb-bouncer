@@ -182,6 +182,7 @@ Accepted formats (mix freely):
 - IPv4 CIDR: `203.0.113.0/24`
 - Single IPv6: `2001:db8::1`
 - IPv6 CIDR: `2001:db8::/32`
+- IPv4-mapped IPv6: `::ffff:203.0.113.42` and `::ffff:203.0.113.0/120` are read as `203.0.113.42` and `203.0.113.0/24`; a mapped prefix shorter than `/96` is invalid
 
 Host bits are silently masked (`192.0.2.5/24` → `192.0.2.0/24`).
 Whitespace around commas is ignored.
