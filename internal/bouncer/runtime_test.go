@@ -168,7 +168,7 @@ func TestRun_DueRetriesAtStartupAreDelivered(t *testing.T) {
 	b, err := New(baseRunConfig(t, lapi.URL), []sink.Sink{rs})
 	require.NoError(t, err)
 	defer b.Close()
-	require.NoError(t, b.store.RetryEnqueue("203.0.113.77", "crowdsecurity/ssh-bf", time.Now().Add(-time.Minute), 1))
+	require.NoError(t, b.store.RetryEnqueue(storage.RetryRecord{IP: "203.0.113.77", Scenario: "crowdsecurity/ssh-bf", Attempts: 1}, time.Now().Add(-time.Minute)))
 
 	ctx, cancel := context.WithCancel(context.Background())
 	errCh := make(chan error, 1)
@@ -704,9 +704,11 @@ func (s *errorStore) Admit(string) (storage.Admission, error)                   
 func (s *errorStore) DecisionHandled(string) bool                                { return false }
 func (s *errorStore) MarkDecisionHandled(string, time.Time) error                { return nil }
 func (s *errorStore) DecisionPrune() error                                       { return errors.New("prune failed") }
-func (s *errorStore) RetryEnqueue(string, string, time.Time, int) error          { return nil }
+func (s *errorStore) RetryEnqueue(storage.RetryRecord, time.Time) error          { return nil }
 func (s *errorStore) RetryDequeue(time.Time, int) ([]storage.RetryRecord, error) { return nil, nil }
 func (s *errorStore) RetryDelete(string) error                                   { return nil }
+func (s *errorStore) RetryDue(string, time.Time) bool                            { return true }
+func (s *errorStore) RetryDrop(string) error                                     { return nil }
 func (s *errorStore) RetryCount() (int, error)                                   { return 0, nil }
 func (s *errorStore) RetryPrune(time.Time) error                                 { return nil }
 func (s *errorStore) DBPath() string                                             { return "" }

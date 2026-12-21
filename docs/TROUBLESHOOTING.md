@@ -171,8 +171,9 @@ Look for `"message":"decision filtered (pre-queue)"` and `"decision filtered (co
 | `rejected` | AbuseIPDB returned 422 (invalid parameters) | Check the `detail` in the error log line |
 | `retry_exhausted` | Report failed 6 times in a row | Check AbuseIPDB reachability / API key |
 | `buffer_full` | Worker queue full during a burst | Increase `WORKER_BUFFER` or `WORKER_COUNT` |
-| `retry_buffer_full` | Worker queue full when the retry worker resubmitted a due decision; the decision is lost (also counted under `buffer_full`) | Increase `WORKER_BUFFER` or `WORKER_COUNT` |
 | `retry_enqueue_failed` | A failed or rate-limited report could not be written to the retry queue in `state.db`; the decision is lost | Check the error log line (`failed to enqueue retry -- decision lost`) and the `/data` volume |
+
+Queued retries pass the `private_ip`, `decision_type` and `whitelist` filters again before they are sent. One that is rejected there is logged as `"message":"queued decision dropped"` and counted under the same label.
 
 ### Decisions are within the cooldown window
 
@@ -191,7 +192,7 @@ If an IP is being repeatedly detected, the first detection is reported and subse
 {"level":"error","error":"unauthorized: upstream rejected the API key (401)","sink":"abuseipdb","ip":"203.0.113.42","message":"report failed"}
 ```
 
-After 5 consecutive failures `/healthz` reports unhealthy. Affected decisions are kept in the retry queue (up to 6 attempts with backoff), so reports resume once the key is fixed and the container restarted. The sixth attempt is the last (about half an hour of backoff); after that the decision is dropped as `retry_exhausted`.
+After 5 consecutive failures `/healthz` reports unhealthy. Affected decisions are kept in the retry queue (up to 6 attempts with backoff), so reports resume once the key is fixed and the container restarted. The sixth attempt is the last (about half an hour of backoff); after that the decision is dropped as `retry_exhausted`, and reported only if it is still active when the bouncer is restarted.
 
 **Cause:** The `ABUSEIPDB_API_KEY` value is invalid or the key has been revoked.
 

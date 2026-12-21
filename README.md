@@ -260,7 +260,7 @@ State is stored in a single `state.db` file (bbolt embedded database) inside `DA
 |---|---|---|
 | `quota` | `today` | JSON, for example `{"count":42,"date":"2026-02-17"}` |
 | `cooldown` | The IP address; IPv6 colons become underscores (`2001:db8::1` is stored as `2001_db8__1`) | Cooldown expiry as a big-endian int64 Unix timestamp |
-| `retry` | Same as `cooldown` | JSON, for example `{"ip":"203.0.113.42","scenario":"crowdsecurity/ssh-bf","retry_after":1739837130,"attempts":1}` |
+| `retry` | Same as `cooldown` | JSON, for example `{"ip":"203.0.113.42","scenario":"crowdsecurity/ssh-bf","type":"ban","retry_after":1739837130,"attempts":1,"charged_on":"2026-02-17","decision":"uuid:<uuid>"}` |
 | `handled` | Decision UUID (`uuid:<uuid>`), or ID and IP (`id:<id>:<ip>`) from an LAPI that sends no UUID | Unix time the decision ends (8 bytes, big-endian) |
 
 Volume mount: `bouncer-state:/data`

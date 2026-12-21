@@ -151,15 +151,17 @@ func (s *janitorErrorStore) Admit(string) (storage.Admission, error) {
 func (s *janitorErrorStore) DecisionHandled(string) bool                       { return false }
 func (s *janitorErrorStore) MarkDecisionHandled(string, time.Time) error       { return nil }
 func (s *janitorErrorStore) DecisionPrune() error                              { return errors.New("prune failed") }
-func (s *janitorErrorStore) RetryEnqueue(string, string, time.Time, int) error { return nil }
+func (s *janitorErrorStore) RetryEnqueue(storage.RetryRecord, time.Time) error { return nil }
 func (s *janitorErrorStore) RetryDequeue(time.Time, int) ([]storage.RetryRecord, error) {
 	return nil, nil
 }
-func (s *janitorErrorStore) RetryDelete(string) error   { return nil }
-func (s *janitorErrorStore) RetryCount() (int, error)   { return 0, nil }
-func (s *janitorErrorStore) RetryPrune(time.Time) error { return errors.New("retry prune failed") }
-func (s *janitorErrorStore) DBPath() string             { return "" }
-func (s *janitorErrorStore) Close() error               { return nil }
+func (s *janitorErrorStore) RetryDelete(string) error        { return nil }
+func (s *janitorErrorStore) RetryDue(string, time.Time) bool { return true }
+func (s *janitorErrorStore) RetryDrop(string) error          { return nil }
+func (s *janitorErrorStore) RetryCount() (int, error)        { return 0, nil }
+func (s *janitorErrorStore) RetryPrune(time.Time) error      { return errors.New("retry prune failed") }
+func (s *janitorErrorStore) DBPath() string                  { return "" }
+func (s *janitorErrorStore) Close() error                    { return nil }
 
 func TestJanitor_PruneErrorBranch(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())

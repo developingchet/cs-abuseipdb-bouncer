@@ -242,14 +242,16 @@ type workerPool struct {
     sinks   []sink.Sink
     counter *telemetry.Counter // usage-metrics counter (nil when USAGE_METRICS_ENABLED=false)
     health  *healthState       // liveness signals for /healthz and /readyz
+
+    retrying sync.Map          // IPs of retries submitted but not finished
 }
 ```
 
-**Submission** is non-blocking. If the channel is full, the job is dropped and `DecisionsSkipped.WithLabelValues("buffer_full")` is incremented. This prevents the event loop from ever blocking on the pool, at the cost of dropping decisions during traffic spikes. The buffer size (`WORKER_BUFFER`, default 256) should be set to match the expected burst depth.
+**Submission** is non-blocking. If the channel is full, a new decision is dropped and `DecisionsSkipped.WithLabelValues("buffer_full")` is incremented. This prevents the event loop from ever blocking on the pool, at the cost of dropping decisions during traffic spikes. The buffer size (`WORKER_BUFFER`, default 256) should be set to match the expected burst depth. A retry is submitted with `submitRetry` instead: when the channel is full it simply stays in the store.
 
 **Startup ordering:** the pool is created before the retry worker starts, because the retry worker flushes due entries immediately (the crash-recovery case) and submits them to the pool.
 
-**Shutdown** is ordered: `Run` cancels its context, waits for the retry worker (the only other goroutine that calls `submit`) to exit, and only then calls `pool.stop()`, which closes `jobCh` and waits for workers to drain. Closing the channel while a producer could still send would panic. Reports interrupted by the cancelled context are persisted to the retry queue rather than lost.
+**Shutdown** is ordered: `Run` cancels its context, waits for the retry worker (the only other goroutine that submits jobs) to exit, and only then calls `pool.stop()`, which closes `jobCh` and waits for workers to drain. Closing the channel while a producer could still send would panic. Reports interrupted by the cancelled context are persisted to the retry queue rather than lost.
 
 **Outcome handling** (per report, in `workerPool.reportTo`):
 
@@ -337,10 +339,16 @@ This atomic check-and-set eliminates the TOCTOU race present in the earlier sepa
 **Value:** JSON-encoded struct
 
 ```json
-{"ip": "203.0.113.42", "scenario": "crowdsecurity/ssh-bf", "retry_after": 1739837130, "attempts": 1}
+{"ip": "203.0.113.42", "scenario": "crowdsecurity/ssh-bf", "type": "ban", "retry_after": 1739837130, "attempts": 1, "charged_on": "2026-02-17", "decision": "uuid:7b1c4b0e-64a1-4d39-9f2e-0c4c1d1f0a77"}
 ```
 
-`ip` keeps the original value for the AbuseIPDB call, `retry_after` is the Unix time the entry becomes due, and `attempts` counts the delivery attempts already made. Enqueuing an IP that is already queued replaces its entry. The retry worker dequeues due entries every `RETRY_CHECK_INTERVAL` (and once at startup) and resubmits them to the worker pool.
+`ip` keeps the original value for the AbuseIPDB call, `retry_after` is the Unix time the entry becomes due, and `attempts` counts the delivery attempts already made. `type` is the decision type, `charged_on` the UTC day whose quota paid for the report, and `decision` the decision's key in the `handled` bucket. Versions up to v2.6.0 did not write these three fields; an entry without them is still delivered. Enqueuing an IP that is already queued replaces its entry.
+
+The retry worker submits due entries to the worker pool every `RETRY_CHECK_INTERVAL` and once at startup. An entry stays in the bucket until a worker knows its outcome, so a full channel, a crash or a kill does not lose it; in return, a crash between the report and the delete can send one report twice. The pool remembers which entries it is working on, so a slow report is not submitted again at the next check.
+
+- **Before submission** the entry passes the private-range, `REPORT_DECISION_TYPES` and `IP_WHITELIST` filters again, because the configuration can have changed since it was queued and AbuseIPDB reports cannot be deleted. An entry without `type` skips the type filter: it passed the filter when it was queued.
+- **In the worker** `admitRetry` checks that the entry is still queued and due, since a newer decision for the IP may have been reported meanwhile. If the quota unit was charged on an earlier day, or on an unknown one, it takes a unit from today's quota; when none is left, the entry is moved to the next UTC midnight. The cooldown is not checked, as it was set for this very report.
+- **After the report** a delivered or refused entry is deleted, also when it was a new decision for the same IP that was reported. An entry given up after six attempts, dropped by a filter or more than 24 hours overdue is removed together with its `handled` record. If that decision is still active at the next start, it is treated as a new one.
 
 ### Handled Decisions (`handled` bucket)
 
@@ -361,7 +369,7 @@ An entry is only needed while the LAPI can still send the decision, so the janit
 
 `internal/bouncer/janitor.go` runs a background goroutine on a configurable tick (`JANITOR_INTERVAL`, default 5 minutes):
 
-1. **Prune:** `store.CooldownPrune()` deletes all cooldown entries whose expiry timestamp is in the past. This bounds the growth of `state.db` to the number of unique IPs seen within the cooldown window. `store.DecisionPrune()` removes handled decisions that have ended. `store.RetryPrune()` removes retry entries that became due more than 24 hours ago.
+1. **Prune:** `store.CooldownPrune()` deletes all cooldown entries whose expiry timestamp is in the past. This bounds the growth of `state.db` to the number of unique IPs seen within the cooldown window. `store.DecisionPrune()` removes handled decisions that have ended. `store.RetryPrune()` removes retry entries that became due more than 24 hours ago; `Run` also calls it once at startup, before the first retry is submitted.
 2. **DB size metric:** `os.Stat(store.DBPath()).Size()` is written to the `cs_abuseipdb_bbolt_db_size_bytes` Prometheus gauge. This metric is useful for detecting unexpected growth (e.g. a misconfigured cooldown of 0 seconds generating millions of entries).
 3. **Queue and quota gauges:** `cs_abuseipdb_retry_queue_size` and `cs_abuseipdb_quota_remaining` are refreshed from the store.
 
@@ -397,7 +405,7 @@ Key decisions (checked against https://docs.abuseipdb.com/):
 - AbuseIPDB rejects a repeat report of the same IP within 15 minutes with **429**, not 422. It is recognised by its message and dropped: resending cannot succeed.
 - 422 is AbuseIPDB's validation error (bad IP, bad categories). It is a real failure and is logged at error level, not counted as a sent report.
 - For other 429s the wait comes from the `Retry-After` header (seconds), falling back to `X-RateLimit-Reset` (epoch of the daily reset), then an "in N seconds" hint in the body, then 60 s; capped at 24 h. The client never sleeps on 429 — the worker pool persists the decision to the retry queue.
-- 401 is not retried in-line, but the pool queues the decision with backoff: once the key is fixed and the container restarted, queued reports are delivered. The sixth attempt is the last (about half an hour of backoff), so a key fixed later loses those decisions.
+- 401 is not retried in-line, but the pool queues the decision with backoff: once the key is fixed and the container restarted, queued reports are delivered. The sixth attempt is the last (about half an hour of backoff), so when the key is fixed later, only the decisions that are still active at the restart are reported.
 - Network errors, 5xx responses and any other unexpected status retry in-line with a doubling backoff (5 s, 10 s); if all three attempts fail, the pool queues the decision.
 
 ---

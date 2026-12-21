@@ -198,6 +198,8 @@ IP_WHITELIST=203.0.113.0/24,198.51.100.42,2001:db8::/32
 
 Matching decisions are counted in the
 `cs_abuseipdb_decisions_skipped_total{filter="whitelist"}` Prometheus metric.
+After a restart the list also applies to reports already waiting in the retry
+queue.
 
 Invalid entries cause a startup validation error listing the bad values.
 
@@ -411,7 +413,7 @@ Increasing this value helps during high-frequency ban waves (e.g. a DDoS generat
 **Default:** `256`
 **Range:** 1–10000
 
-Size of the in-memory job queue between the event loop and the worker pool. If new decisions arrive faster than workers can dispatch them, the queue absorbs the burst. When the queue is full, excess decisions are dropped immediately and counted in the `cs_abuseipdb_decisions_skipped_total{filter="buffer_full"}` metric. A due retry that finds the queue full is counted under both `buffer_full` and `retry_buffer_full`.
+Size of the in-memory job queue between the event loop and the worker pool. If new decisions arrive faster than workers can dispatch them, the queue absorbs the burst. When the queue is full, excess decisions are dropped immediately and counted in the `cs_abuseipdb_decisions_skipped_total{filter="buffer_full"}` metric. A due retry that finds the queue full stays in the retry queue and is submitted at a later check (see `RETRY_CHECK_INTERVAL`).
 
 Increase this value if you observe frequent `buffer_full` drops during burst traffic and cannot increase `WORKER_COUNT` further (e.g. due to AbuseIPDB rate limits).
 
@@ -444,7 +446,11 @@ How often the background retry worker checks the persistent retry queue (in `sta
 | Network error, timeout, 5xx or any other unexpected status after the client's 3 in-line attempts; 401 | 1 m, doubling per attempt, capped at 30 m |
 | Interrupted by shutdown | 10 s after the next start |
 
-Each decision is attempted at most 6 times in total, then dropped (`cs_abuseipdb_decisions_skipped_total{filter="retry_exhausted"}`). Duplicate-report 429s and 422 validation errors are never retried. Retries do not consume the local daily quota or cooldown again — those were charged on the first attempt. Each check resubmits at most 50 due entries, and the janitor deletes entries that became due more than 24 hours ago.
+Each decision is attempted at most 6 times in total, then dropped (`cs_abuseipdb_decisions_skipped_total{filter="retry_exhausted"}`). Duplicate-report 429s and 422 validation errors are never retried. Each check submits at most 50 due entries. An entry stays in the queue until its report is done, so a full worker queue or a crash does not lose it. Entries that became due more than 24 hours ago are deleted, at startup before the first check and then by the janitor.
+
+- **Filters:** `IP_WHITELIST`, `REPORT_DECISION_TYPES` and the private-range check apply again before a queued decision is sent. One that no longer passes is removed from the queue and counted under the filter's name. Entries queued by v2.6.0 or earlier have no decision type and are not checked against `REPORT_DECISION_TYPES`.
+- **Daily quota:** a retry on the same UTC day uses the quota unit charged on the first attempt. A retry on a later day is charged to that day. When `ABUSEIPDB_DAILY_LIMIT` is already used up, the entry waits for the next UTC midnight, which does not count as an attempt.
+- **Newer decisions:** a queued entry is removed when a newer decision for the same IP is reported first.
 
 Values below 10 s are rejected at startup. The default of 30 s is appropriate for all deployments.
 

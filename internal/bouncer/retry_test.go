@@ -36,11 +36,11 @@ func TestFlushRetryQueue_DrainsPastDue(t *testing.T) {
 
 	// Enqueue a past-due retry entry.
 	past := time.Now().Add(-time.Second)
-	if err := store.RetryEnqueue("203.0.113.42", "crowdsecurity/ssh-bf", past, 1); err != nil {
+	if err := store.RetryEnqueue(storage.RetryRecord{IP: "203.0.113.42", Scenario: "crowdsecurity/ssh-bf", Attempts: 1}, past); err != nil {
 		t.Fatalf("RetryEnqueue: %v", err)
 	}
 
-	b.flushRetryQueue(context.Background())
+	b.flushRetryQueue()
 	b.pool.stop()
 
 	if got := cs.count(); got != 1 {
@@ -64,51 +64,15 @@ func TestFlushRetryQueue_IgnoresFuture(t *testing.T) {
 
 	// Enqueue a future entry — should not be flushed.
 	future := time.Now().Add(time.Hour)
-	if err := store.RetryEnqueue("203.0.113.42", "crowdsecurity/ssh-bf", future, 1); err != nil {
+	if err := store.RetryEnqueue(storage.RetryRecord{IP: "203.0.113.42", Scenario: "crowdsecurity/ssh-bf", Attempts: 1}, future); err != nil {
 		t.Fatalf("RetryEnqueue: %v", err)
 	}
 
-	b.flushRetryQueue(context.Background())
+	b.flushRetryQueue()
 	b.pool.stop()
 
 	if got := cs.count(); got != 0 {
 		t.Errorf("expected 0 reports for future retry entry, got %d", got)
-	}
-}
-
-func TestFlushRetryQueue_BufferFull_Metrics(t *testing.T) {
-	store := storage.NewMemStore(1000, time.Minute)
-	cs := &countingSink{}
-
-	cfg := &config.Config{RetryCheckInterval: 30 * time.Second}
-	b := &Bouncer{cfg: cfg, store: store, sinks: []sink.Sink{cs}}
-
-	// A pool with no workers and a single-slot buffer: once the slot is
-	// taken nothing drains it, so the retry submit is always refused.
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	b.pool = newWorkerPool(ctx, 0, 1, store, []sink.Sink{cs}, nil, nil)
-
-	past := time.Now().Add(-time.Second)
-	if err := store.RetryEnqueue("203.0.113.42", "crowdsecurity/ssh-bf", past, 1); err != nil {
-		t.Fatalf("RetryEnqueue: %v", err)
-	}
-
-	// Flood the single-slot buffer so submit will fail.
-	slowD := &decision.Decision{Action: "add", Origin: "crowdsec", Scenario: "s", Scope: "ip", Value: "10.0.0.1"}
-	for i := 0; i < 10; i++ {
-		b.pool.submit(workerJob{d: slowD})
-	}
-
-	// flushRetryQueue must not panic and must delete the entry regardless.
-	b.flushRetryQueue(context.Background())
-	// The entry was deleted before submit attempt.
-	count, err := store.RetryCount()
-	if err != nil {
-		t.Fatalf("RetryCount: %v", err)
-	}
-	if count != 0 {
-		t.Errorf("expected retry entry deleted even when buffer full, got count=%d", count)
 	}
 }
 
@@ -139,7 +103,7 @@ func TestFlushRetryQueue_DequeueError(t *testing.T) {
 
 	// Seed a past-due entry so RetryCount > 0 and the dequeue path is reached.
 	past := time.Now().Add(-time.Second)
-	if err := base.RetryEnqueue("203.0.113.42", "crowdsecurity/ssh-bf", past, 1); err != nil {
+	if err := base.RetryEnqueue(storage.RetryRecord{IP: "203.0.113.42", Scenario: "crowdsecurity/ssh-bf", Attempts: 1}, past); err != nil {
 		t.Fatalf("RetryEnqueue: %v", err)
 	}
 
@@ -148,7 +112,7 @@ func TestFlushRetryQueue_DequeueError(t *testing.T) {
 	b := buildTestBouncer(store, []sink.Sink{cs})
 
 	// Must not panic even when dequeue returns an error.
-	b.flushRetryQueue(context.Background())
+	b.flushRetryQueue()
 	b.pool.stop()
 
 	if got := cs.count(); got != 0 {
@@ -168,7 +132,7 @@ func TestRunRetryWorker_TickerFires(t *testing.T) {
 
 	// Enqueue a past-due entry so a tick actually does something observable.
 	past := time.Now().Add(-time.Second)
-	if err := store.RetryEnqueue("203.0.113.42", "crowdsecurity/ssh-bf", past, 1); err != nil {
+	if err := store.RetryEnqueue(storage.RetryRecord{IP: "203.0.113.42", Scenario: "crowdsecurity/ssh-bf", Attempts: 1}, past); err != nil {
 		t.Fatalf("RetryEnqueue: %v", err)
 	}
 
@@ -196,7 +160,7 @@ func TestRunRetryWorker_DrainOnStartup(t *testing.T) {
 	b.pool = newWorkerPool(ctx, 1, 64, store, []sink.Sink{cs}, nil, nil)
 
 	past := time.Now().Add(-time.Second)
-	if err := store.RetryEnqueue("203.0.113.42", "crowdsecurity/ssh-bf", past, 1); err != nil {
+	if err := store.RetryEnqueue(storage.RetryRecord{IP: "203.0.113.42", Scenario: "crowdsecurity/ssh-bf", Attempts: 1}, past); err != nil {
 		t.Fatalf("RetryEnqueue: %v", err)
 	}
 
@@ -224,7 +188,7 @@ func TestFlushRetryQueue_CountError(t *testing.T) {
 	b := buildTestBouncer(store, []sink.Sink{cs})
 
 	// Must not panic when RetryCount returns an error.
-	b.flushRetryQueue(context.Background())
+	b.flushRetryQueue()
 	b.pool.stop()
 
 	if got := cs.count(); got != 0 {
@@ -238,7 +202,7 @@ func TestFlushRetryQueue_EmptyQueue(t *testing.T) {
 	b := buildTestBouncer(store, []sink.Sink{cs})
 
 	// Empty store — count == 0 branch must return early without panic.
-	b.flushRetryQueue(context.Background())
+	b.flushRetryQueue()
 	b.pool.stop()
 
 	if got := cs.count(); got != 0 {
@@ -250,7 +214,7 @@ func TestFlushRetryQueue_DeleteError(t *testing.T) {
 	base := storage.NewMemStore(1000, time.Minute)
 
 	past := time.Now().Add(-time.Second)
-	if err := base.RetryEnqueue("203.0.113.42", "crowdsecurity/ssh-bf", past, 1); err != nil {
+	if err := base.RetryEnqueue(storage.RetryRecord{IP: "203.0.113.42", Scenario: "crowdsecurity/ssh-bf", Attempts: 1}, past); err != nil {
 		t.Fatalf("RetryEnqueue: %v", err)
 	}
 
@@ -258,12 +222,12 @@ func TestFlushRetryQueue_DeleteError(t *testing.T) {
 	cs := &countingSink{}
 	b := buildTestBouncer(store, []sink.Sink{cs})
 
-	// Must not panic when RetryDelete fails; entry is skipped, no report.
-	b.flushRetryQueue(context.Background())
+	// The report is sent; only the entry stays behind.
+	b.flushRetryQueue()
 	b.pool.stop()
 
-	if got := cs.count(); got != 0 {
-		t.Errorf("expected 0 reports when RetryDelete fails, got %d", got)
+	if got := cs.count(); got != 1 {
+		t.Errorf("expected 1 report when RetryDelete fails, got %d", got)
 	}
 }
 
@@ -275,11 +239,11 @@ func TestFlushRetryQueue_ScrubsDefaultReason(t *testing.T) {
 	b := buildTestBouncer(store, []sink.Sink{fs})
 
 	past := time.Now().Add(-time.Second)
-	if err := store.RetryEnqueue("203.0.113.42", "manual 'ban' from 'web-01'", past, 1); err != nil {
+	if err := store.RetryEnqueue(storage.RetryRecord{IP: "203.0.113.42", Scenario: "manual 'ban' from 'web-01'", Attempts: 1}, past); err != nil {
 		t.Fatalf("RetryEnqueue: %v", err)
 	}
 
-	b.flushRetryQueue(context.Background())
+	b.flushRetryQueue()
 	b.pool.stop()
 
 	if len(fs.reports) != 1 {

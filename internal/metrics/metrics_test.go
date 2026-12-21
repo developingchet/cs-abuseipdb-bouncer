@@ -58,7 +58,7 @@ func TestDecisionsSkipped_IncrementsByFilter(t *testing.T) {
 	filters := []string{
 		"action", "origin", "scope", "value", "private_ip",
 		"scenario_exclude", "min_duration", "quota", "cooldown", "already_handled",
-		"buffer_full", "retry_enqueue_failed", "retry_buffer_full",
+		"buffer_full", "retry_enqueue_failed",
 	}
 	for _, f := range filters {
 		f := f

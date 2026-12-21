@@ -53,23 +53,30 @@ type Store interface {
 	DecisionPrune() error
 
 	// RetryEnqueue persists a failed decision for later retry, replacing any
-	// existing entry for ip. retryAfter is the wall-clock time after which the
-	// decision may be retried; attempts is the number of delivery attempts
-	// already made, so callers can cap retries across dequeue cycles.
-	RetryEnqueue(ip, scenario string, retryAfter time.Time, attempts int) error
+	// existing entry for rec.IP. retryAfter is the wall-clock time after which
+	// the decision may be retried. rec.BucketKey is ignored.
+	RetryEnqueue(rec RetryRecord, retryAfter time.Time) error
 
 	// RetryDequeue returns up to limit entries whose retryAfter <= now.
 	RetryDequeue(now time.Time, limit int) ([]RetryRecord, error)
 
-	// RetryDelete removes the entry identified by bucketKey (as returned by
-	// RetryDequeue). It is a no-op if the key does not exist.
-	RetryDelete(bucketKey string) error
+	// RetryDue reports whether an entry for ip is queued with retryAfter <= now.
+	RetryDue(ip string, now time.Time) bool
+
+	// RetryDelete removes the entry for ip once nothing more has to be sent
+	// for it. It is a no-op if there is none.
+	RetryDelete(ip string) error
+
+	// RetryDrop removes an entry that was not delivered, identified by its IP
+	// or BucketKey, and forgets that its decision was handled, so that the
+	// decision is reported after a restart if it is still active then.
+	RetryDrop(ip string) error
 
 	// RetryCount returns the total number of entries in the retry queue.
 	RetryCount() (int, error)
 
-	// RetryPrune deletes retry entries whose retryAfter timestamp is older than
-	// olderThan. This prevents the retry bucket from growing unboundedly after
+	// RetryPrune drops, as RetryDrop does, entries whose retryAfter timestamp
+	// is older than olderThan. This prevents the retry bucket from growing unboundedly after
 	// a crash or prolonged rate-limit period.
 	RetryPrune(olderThan time.Time) error
 
@@ -113,12 +120,28 @@ func excessDecisions(handled []handledDecision) []handledDecision {
 	return handled[:excess]
 }
 
-// RetryRecord is a single entry returned by RetryDequeue.
+// RetryRecord is a single entry of the retry queue. Type, ChargedOn and
+// DecisionKey are empty in entries queued by versions that did not store them.
 type RetryRecord struct {
-	BucketKey string // sanitized key used with RetryDelete
-	IP        string // original unsanitized IP for the HTTP call
-	Scenario  string
-	Attempts  int
+	BucketKey   string // sanitized key the entry is stored under
+	IP          string // original unsanitized IP for the HTTP call
+	Scenario    string
+	Type        string // decision type (ban, captcha, ...)
+	Attempts    int    // delivery attempts already made, so callers can cap them
+	ChargedOn   string // QuotaDate of the day whose quota paid for the report
+	DecisionKey string // key passed to MarkDecisionHandled
+}
+
+func (r RetryRecord) entry(retryAfter time.Time) retryEntry {
+	return retryEntry{
+		IP:          r.IP,
+		Scenario:    r.Scenario,
+		Type:        r.Type,
+		RetryAfter:  retryAfter.Unix(),
+		Attempts:    r.Attempts,
+		ChargedOn:   r.ChargedOn,
+		DecisionKey: r.DecisionKey,
+	}
 }
 
 // sanitizeIP replaces characters that are invalid or ambiguous in bbolt keys.
@@ -143,7 +166,13 @@ func sanitizeIP(ip string) string {
 	return string(result)
 }
 
+// QuotaDate returns the UTC day of t as "YYYY-MM-DD". The daily quota is
+// counted per such day.
+func QuotaDate(t time.Time) string {
+	return t.UTC().Format("2006-01-02")
+}
+
 // utcDateString returns the current UTC date as "YYYY-MM-DD".
 func utcDateString() string {
-	return time.Now().UTC().Format("2006-01-02")
+	return QuotaDate(time.Now())
 }
