@@ -43,7 +43,7 @@ The `Makefile` wraps most of these (`make test`, `make coverage-check`, `make ci
 - Format with `gofmt`. Return wrapped errors instead of panicking, and log through zerolog with structured fields, never values formatted into the message.
 - New code keeps every package at 100% statement coverage; table-driven tests and `t.TempDir()` are the norm.
 - A new `go.mod` dependency needs an issue discussing it first.
-- Scenario mappings in `internal/sink/abuseipdb/mapper.go` are first-match substring rules: put specific patterns before generic ones and add a case to `mapper_test.go`.
+- Scenario mappings in `internal/sink/abuseipdb/mapper.go` are first-match rules of substrings (`patterns`) and whole words (`words`): put specific rules before generic ones, put short keywords that also occur inside other words in `words`, and add a case to `mapper_test.go`.
 - Keep the runtime image distroless with no added tools, and keep `read_only`, `cap_drop: [ALL]` and `no-new-privileges` in `docker-compose.yml`.
 - A syscall the binary newly needs must be added to `security/seccomp-bouncer.json` and to the required list in `scripts/validate-seccomp.sh`.
 - A new setting is passed explicitly by `docker-compose.yml`, so add it there and to `.env.example`, `docs/CONFIGURATION.md`, the README Configuration Summary and `DOCKERHUB.md`.

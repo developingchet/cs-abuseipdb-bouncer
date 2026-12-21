@@ -189,7 +189,8 @@ When adding new scenario mappings to `internal/sink/abuseipdb/mapper.go`:
 
 **Pattern specificity**
 - Add specific patterns before generic ones -- the first match wins
-- Patterns are compared as substrings after lowercasing and stripping the author prefix
+- `patterns` are compared as substrings after lowercasing and stripping the author prefix
+- Put a keyword that also occurs inside unrelated words (`rce` in `resource`, `port` in `teleport`) in `words`, which matches whole words only
 - Test that your pattern does not shadow an existing higher-priority rule
 
 **Category selection**

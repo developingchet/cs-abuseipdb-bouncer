@@ -199,19 +199,19 @@ See [CONFIGURATION.md](docs/CONFIGURATION.md) for complete details.
 
 ## Scenario Mapping
 
-CrowdSec scenario names are mapped to AbuseIPDB categories via ordered substring matching. The author prefix is stripped and the name is lowercased before matching.
+CrowdSec scenario names are mapped to AbuseIPDB categories by an ordered list of keyword rules. The author prefix is stripped and the name is lowercased before matching. Short keywords such as `rce` and `rdp` count only as whole words, so `resource` does not match `rce`.
 
 | Scenario Pattern | AbuseIPDB Categories | Description |
 |------------------|---------------------|-------------|
 | `*ssh*` | 22, 18 | SSH brute-force |
-| `*sqli*`, `*sql-inj*` | 16, 21 | SQL injection |
+| `sqli`, `*sql-inj*` | 16, 21 | SQL injection |
 | `*wordpress*`, `*drupal*` | 18, 21 | CMS attacks |
 | `*http-dos*`, `*ddos*` | 4 | Denial of service |
-| `*cve*`, `*log4*`, `*rce*` | 21, 20 | CVE exploitation |
-| `*brute*`, `*-bf*`, `*rdp*` | 18 | Generic brute-force |
+| `*cve*`, `*log4*`, `rce` | 21, 20 | CVE exploitation |
+| `*brute*`, `*-bf*`, `rdp` | 18 | Generic brute-force |
 | (fallback) | 15 | Hacking |
 
-Full 27-rule mapping table in [CONFIGURATION.md](docs/CONFIGURATION.md#scenario-category-mapping).
+Full 28-rule mapping table in [CONFIGURATION.md](docs/CONFIGURATION.md#scenario-category-mapping).
 
 ## Filtered Decisions
 

@@ -1,11 +1,18 @@
 package abuseipdb
 
 import (
+	"slices"
 	"strings"
+	"unicode"
 )
 
+// rule maps a scenario to categories when the scenario contains one of
+// patterns anywhere, or one of words as a whole word. Keywords that also occur
+// inside unrelated words ("rce" in "force", "tor" in "qbittorrent", "port" in
+// "teleport") belong in words.
 type rule struct {
 	patterns   []string
+	words      []string
 	categories []int
 }
 
@@ -13,64 +20,67 @@ type rule struct {
 // Ported from the shell script's categories() function with exact same priority.
 var rules = []rule{
 	// Priority 1: SSH
-	{[]string{"ssh"}, []int{CatSSH, CatBruteForce}},
+	{patterns: []string{"ssh"}, categories: []int{CatSSH, CatBruteForce}},
 	// Priority 2: FTP
-	{[]string{"ftp"}, []int{CatFTPBruteForce, CatBruteForce}},
+	{patterns: []string{"ftp"}, categories: []int{CatFTPBruteForce, CatBruteForce}},
 	// Priority 3: SQL injection
-	{[]string{"sqli", "sql-inj", "sql_inj"}, []int{CatSQLInjection, CatWebAppAttack}},
+	{patterns: []string{"sql-inj", "sql_inj", "sqlinj"}, words: []string{"sqli"}, categories: []int{CatSQLInjection, CatWebAppAttack}},
 	// Priority 4: XSS
-	{[]string{"xss"}, []int{CatWebAppAttack}},
+	{patterns: []string{"xss"}, categories: []int{CatWebAppAttack}},
 	// Priority 5: CMS
-	{[]string{"wordpress", "wp-login", "wp_login", "drupal", "joomla", "magento", "prestashop"}, []int{CatBruteForce, CatWebAppAttack}},
+	{patterns: []string{"wordpress", "wp-login", "wp_login", "drupal", "joomla", "magento", "prestashop"}, categories: []int{CatBruteForce, CatWebAppAttack}},
 	// Priority 6: Ping/ICMP -- must precede DDoS/flood to avoid "ping-flood" matching flood first
-	{[]string{"ping", "icmp"}, []int{CatPingOfDeath}},
+	{patterns: []string{"icmp"}, words: []string{"ping"}, categories: []int{CatPingOfDeath}},
 	// Priority 7: DDoS
-	{[]string{"http-dos", "http-flood", "ddos", "flood", "-dos"}, []int{CatDDoSAttack}},
+	{patterns: []string{"http-dos", "http-flood", "ddos", "flood", "-dos"}, categories: []int{CatDDoSAttack}},
 	// Priority 8: Proxy/Tor
-	{[]string{"open-proxy", "open_proxy", "proxy", "tor"}, []int{CatOpenProxy}},
+	{patterns: []string{"open-proxy", "open_proxy", "proxy"}, words: []string{"tor"}, categories: []int{CatOpenProxy}},
 	// Priority 9: Bad bots
-	{[]string{"crawl", "bad-user-agent", "bad_user_agent", "robot", "scraper", "spider", "w00tw00t"}, []int{CatBadWebBot}},
+	{patterns: []string{"crawl", "bad-user-agent", "bad_user_agent", "robot", "scraper", "scraping", "spider", "w00tw00t"}, categories: []int{CatBadWebBot}},
 	// Priority 10: Specific scanner tools -- must precede generic scan to avoid overlap
-	{[]string{"nmap", "masscan", "zmap", "iptables"}, []int{CatPortScan}},
+	{patterns: []string{"nmap", "masscan", "zmap", "iptables"}, categories: []int{CatPortScan}},
 	// Priority 11: AppSec
-	{[]string{"appsec", "vpatch"}, []int{CatWebAppAttack}},
-	// Priority 12: Exploits -- must precede probing/scan so "path-traversal-probing" matches traversal not probing
-	{[]string{"backdoor", "rce", "exploit", "lfi", "rfi", "traversal", "path-trav", "log4", "spring4", "sensitive"}, []int{CatWebAppAttack, CatExploitedHost}},
-	// Priority 13: CVE
-	{[]string{"cve"}, []int{CatWebAppAttack, CatExploitedHost}},
-	// Priority 14: Probing/Scanning (generic)
-	{[]string{"probing", "scan", "enum"}, []int{CatPortScan, CatWebAppAttack}},
-	// Priority 15: IoT
-	{[]string{"iot", "mirai", "telnet"}, []int{CatIoTTargeted, CatExploitedHost}},
-	// Priority 16: Email spam
-	{[]string{"smtp", "email-spam", "email_spam", "imap", "pop3"}, []int{CatEmailSpam, CatBruteForce}},
-	// Priority 17: Web spam -- must precede http/web to avoid "http-spam" matching http first
-	{[]string{"http-spam", "web-spam", "comment-spam", "blog-spam", "comment_spam"}, []int{CatWebSpam, CatBlogSpam}},
-	// Priority 18: Phishing
-	{[]string{"phish"}, []int{CatPhishing}},
-	// Priority 19: Spoofing
-	{[]string{"spoof"}, []int{CatSpoofing}},
-	// Priority 20: VPN
-	{[]string{"vpn"}, []int{CatVPNIP}},
-	// Priority 21: DNS
-	{[]string{"dns"}, []int{CatDNSCompromise}},
-	// Priority 22: VoIP
-	{[]string{"voip"}, []int{CatFraudVoIP}},
-	// Priority 23: Fraud
-	{[]string{"fraud", "card"}, []int{CatFraudOrders}},
-	// Priority 24: Authelia
-	{[]string{"authelia"}, []int{CatBruteForce}},
-	// Priority 25: Port scan (generic)
-	{[]string{"port"}, []int{CatPortScan}},
-	// Priority 26: Generic web -- must precede brute/-bf so "nginx-bf" matches nginx not -bf
-	{[]string{"http", "web", "nginx", "apache", "iis"}, []int{CatWebAppAttack}},
-	// Priority 27: Generic brute force
-	{[]string{"brute", "-bf", "_bf", "rdp", "sip", "vnc"}, []int{CatBruteForce}},
+	{patterns: []string{"appsec", "vpatch"}, categories: []int{CatWebAppAttack}},
+	// Priority 12: Named brute force -- must precede the generic keywords so "vpn-bruteforce" and "openvpn-bf" are not reported as a VPN exit IP
+	{patterns: []string{"bruteforce", "brute-force", "brute_force", "brute force", "vpn-bf", "vpn_bf"}, categories: []int{CatBruteForce}},
+	// Priority 13: Exploits -- must precede probing/scan so "path-traversal-probing" matches traversal not probing
+	{patterns: []string{"backdoor", "exploit", "traversal", "path-trav", "log4", "spring4", "sensitive"}, words: []string{"rce", "lfi", "rfi"}, categories: []int{CatWebAppAttack, CatExploitedHost}},
+	// Priority 14: CVE
+	{patterns: []string{"cve"}, categories: []int{CatWebAppAttack, CatExploitedHost}},
+	// Priority 15: Probing/Scanning (generic)
+	{patterns: []string{"probing", "scan", "enum"}, categories: []int{CatPortScan, CatWebAppAttack}},
+	// Priority 16: IoT
+	{patterns: []string{"mirai", "telnet"}, words: []string{"iot"}, categories: []int{CatIoTTargeted, CatExploitedHost}},
+	// Priority 17: Email spam
+	{patterns: []string{"smtp", "email-spam", "email_spam", "imap", "pop3"}, categories: []int{CatEmailSpam, CatBruteForce}},
+	// Priority 18: Web spam -- must precede http/web to avoid "http-spam" matching http first
+	{patterns: []string{"http-spam", "web-spam", "comment-spam", "blog-spam", "comment_spam"}, categories: []int{CatWebSpam, CatBlogSpam}},
+	// Priority 19: Phishing
+	{patterns: []string{"phish"}, categories: []int{CatPhishing}},
+	// Priority 20: Spoofing
+	{patterns: []string{"spoof"}, categories: []int{CatSpoofing}},
+	// Priority 21: VPN
+	{words: []string{"vpn"}, categories: []int{CatVPNIP}},
+	// Priority 22: DNS
+	{patterns: []string{"dns"}, categories: []int{CatDNSCompromise}},
+	// Priority 23: VoIP
+	{patterns: []string{"voip"}, categories: []int{CatFraudVoIP}},
+	// Priority 24: Fraud
+	{patterns: []string{"fraud"}, words: []string{"card", "cards", "carding", "creditcard"}, categories: []int{CatFraudOrders}},
+	// Priority 25: Authelia
+	{patterns: []string{"authelia"}, categories: []int{CatBruteForce}},
+	// Priority 26: Port scan (generic)
+	{words: []string{"port", "ports"}, categories: []int{CatPortScan}},
+	// Priority 27: Generic web -- must precede brute/-bf so "nginx-bf" matches nginx not -bf
+	{patterns: []string{"http", "web", "nginx", "apache", "iis"}, categories: []int{CatWebAppAttack}},
+	// Priority 28: Generic brute force
+	{patterns: []string{"brute", "-bf", "_bf", "vnc"}, words: []string{"rdp", "xrdp", "sip", "pjsip", "sipvicious"}, categories: []int{CatBruteForce}},
 }
 
 // MapScenario converts a CrowdSec scenario name to AbuseIPDB category IDs.
 // The scenario is lowercased and the author prefix is stripped before matching.
-// First match wins; returns {15} (Hacking) if no pattern matches.
+// Words are the runs of letters and digits between any other characters.
+// First match wins; returns {15} (Hacking) if no rule matches.
 func MapScenario(scenario string) []int {
 	s := strings.ToLower(scenario)
 
@@ -79,13 +89,19 @@ func MapScenario(scenario string) []int {
 		s = s[idx+1:]
 	}
 
+	words := strings.FieldsFunc(s, func(c rune) bool {
+		return !unicode.IsLetter(c) && !unicode.IsDigit(c)
+	})
 	for _, r := range rules {
-		for _, pattern := range r.patterns {
-			if strings.Contains(s, pattern) {
-				return r.categories
-			}
+		if r.matches(s, words) {
+			return r.categories
 		}
 	}
 
 	return []int{CatHacking}
+}
+
+func (r rule) matches(scenario string, words []string) bool {
+	return slices.ContainsFunc(r.patterns, func(p string) bool { return strings.Contains(scenario, p) }) ||
+		slices.ContainsFunc(r.words, func(w string) bool { return slices.Contains(words, w) })
 }

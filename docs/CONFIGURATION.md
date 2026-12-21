@@ -436,58 +436,60 @@ Values below 10 s are rejected at startup. The default of 30 s is appropriate fo
 
 ## Scenario Category Mapping
 
-CrowdSec scenario names are mapped to AbuseIPDB category IDs using ordered substring matching. Before matching, the scenario name is lowercased and the author prefix (everything up to and including the last `/`) is stripped.
+CrowdSec scenario names are mapped to AbuseIPDB category IDs by an ordered list of keyword rules. Before matching, the scenario name is lowercased and the author prefix (everything up to and including the last `/`) is stripped.
 
 **Matching logic:**
 1. Lowercase the full scenario name
 2. Strip the author prefix: `crowdsecurity/ssh-bf` → `ssh-bf`
-3. Test each pattern in priority order
+3. Test each rule in priority order. A pattern matches anywhere in the name; a whole word matches only when it stands alone between characters other than letters and digits
 4. The first match wins
-5. If no pattern matches, category 15 (Hacking) is used as the fallback
+5. If no rule matches, category 15 (Hacking) is used as the fallback
 
 For a manual decision from `cscli decisions add`, the scenario is the reason given with `-R`/`--reason`, so the same patterns apply to it: a reason such as `ssh brute force` maps to SSH and Brute-Force. Without a reason, cscli records `manual '<type>' from '<machine login>'`; the bouncer replaces that with `manual decision`, which matches no pattern and is reported with category 15. See [Data Sent to AbuseIPDB](../README.md#data-sent-to-abuseipdb).
 
 ### Complete Mapping Table
 
-| Priority | Pattern(s) | Categories | Names |
-|----------|-----------|------------|-------|
-| 1 | `ssh` | 22, 18 | SSH, Brute-Force |
-| 2 | `ftp` | 5, 18 | FTP Brute-Force, Brute-Force |
-| 3 | `sqli`, `sql-inj`, `sql_inj` | 16, 21 | SQL Injection, Web App Attack |
-| 4 | `xss` | 21 | Web App Attack |
-| 5 | `wordpress`, `wp-login`, `wp_login`, `drupal`, `joomla`, `magento`, `prestashop` | 18, 21 | Brute-Force, Web App Attack |
-| 6 | `ping`, `icmp` | 6 | Ping of Death |
-| 7 | `http-dos`, `http-flood`, `ddos`, `flood`, `-dos` | 4 | DDoS Attack |
-| 8 | `open-proxy`, `open_proxy`, `proxy`, `tor` | 9 | Open Proxy |
-| 9 | `crawl`, `bad-user-agent`, `bad_user_agent`, `robot`, `scraper`, `spider`, `w00tw00t` | 19 | Bad Web Bot |
-| 10 | `nmap`, `masscan`, `zmap`, `iptables` | 14 | Port Scan |
-| 11 | `appsec`, `vpatch` | 21 | Web App Attack |
-| 12 | `backdoor`, `rce`, `exploit`, `lfi`, `rfi`, `traversal`, `path-trav`, `log4`, `spring4`, `sensitive` | 21, 20 | Web App Attack, Exploited Host |
-| 13 | `cve` | 21, 20 | Web App Attack, Exploited Host |
-| 14 | `probing`, `scan`, `enum` | 14, 21 | Port Scan, Web App Attack |
-| 15 | `iot`, `mirai`, `telnet` | 23, 20 | IoT Targeted, Exploited Host |
-| 16 | `smtp`, `email-spam`, `email_spam`, `imap`, `pop3` | 11, 18 | Email Spam, Brute-Force |
-| 17 | `http-spam`, `web-spam`, `comment-spam`, `blog-spam`, `comment_spam` | 10, 12 | Web Spam, Blog Spam |
-| 18 | `phish` | 7 | Phishing |
-| 19 | `spoof` | 17 | Spoofing |
-| 20 | `vpn` | 13 | VPN IP |
-| 21 | `dns` | 1 | DNS Compromise |
-| 22 | `voip` | 8 | Fraud VoIP |
-| 23 | `fraud`, `card` | 3 | Fraud Orders |
-| 24 | `authelia` | 18 | Brute-Force |
-| 25 | `port` | 14 | Port Scan |
-| 26 | `http`, `web`, `nginx`, `apache`, `iis` | 21 | Web App Attack |
-| 27 | `brute`, `-bf`, `_bf`, `rdp`, `sip`, `vnc` | 18 | Brute-Force |
-| 28 | (fallback) | 15 | Hacking |
+| Priority | Pattern(s) | Whole word(s) | Categories | Names |
+|----------|-----------|---------------|------------|-------|
+| 1 | `ssh` | | 22, 18 | SSH, Brute-Force |
+| 2 | `ftp` | | 5, 18 | FTP Brute-Force, Brute-Force |
+| 3 | `sql-inj`, `sql_inj`, `sqlinj` | `sqli` | 16, 21 | SQL Injection, Web App Attack |
+| 4 | `xss` | | 21 | Web App Attack |
+| 5 | `wordpress`, `wp-login`, `wp_login`, `drupal`, `joomla`, `magento`, `prestashop` | | 18, 21 | Brute-Force, Web App Attack |
+| 6 | `icmp` | `ping` | 6 | Ping of Death |
+| 7 | `http-dos`, `http-flood`, `ddos`, `flood`, `-dos` | | 4 | DDoS Attack |
+| 8 | `open-proxy`, `open_proxy`, `proxy` | `tor` | 9 | Open Proxy |
+| 9 | `crawl`, `bad-user-agent`, `bad_user_agent`, `robot`, `scraper`, `scraping`, `spider`, `w00tw00t` | | 19 | Bad Web Bot |
+| 10 | `nmap`, `masscan`, `zmap`, `iptables` | | 14 | Port Scan |
+| 11 | `appsec`, `vpatch` | | 21 | Web App Attack |
+| 12 | `bruteforce`, `brute-force`, `brute_force`, `brute force`, `vpn-bf`, `vpn_bf` | | 18 | Brute-Force |
+| 13 | `backdoor`, `exploit`, `traversal`, `path-trav`, `log4`, `spring4`, `sensitive` | `rce`, `lfi`, `rfi` | 21, 20 | Web App Attack, Exploited Host |
+| 14 | `cve` | | 21, 20 | Web App Attack, Exploited Host |
+| 15 | `probing`, `scan`, `enum` | | 14, 21 | Port Scan, Web App Attack |
+| 16 | `mirai`, `telnet` | `iot` | 23, 20 | IoT Targeted, Exploited Host |
+| 17 | `smtp`, `email-spam`, `email_spam`, `imap`, `pop3` | | 11, 18 | Email Spam, Brute-Force |
+| 18 | `http-spam`, `web-spam`, `comment-spam`, `blog-spam`, `comment_spam` | | 10, 12 | Web Spam, Blog Spam |
+| 19 | `phish` | | 7 | Phishing |
+| 20 | `spoof` | | 17 | Spoofing |
+| 21 | | `vpn` | 13 | VPN IP |
+| 22 | `dns` | | 1 | DNS Compromise |
+| 23 | `voip` | | 8 | Fraud VoIP |
+| 24 | `fraud` | `card`, `cards`, `carding`, `creditcard` | 3 | Fraud Orders |
+| 25 | `authelia` | | 18 | Brute-Force |
+| 26 | | `port`, `ports` | 14 | Port Scan |
+| 27 | `http`, `web`, `nginx`, `apache`, `iis` | | 21 | Web App Attack |
+| 28 | `brute`, `-bf`, `_bf`, `vnc` | `rdp`, `xrdp`, `sip`, `pjsip`, `sipvicious` | 18 | Brute-Force |
+| 29 | (fallback) | | 15 | Hacking |
 
 **Ordering rationale for non-obvious priorities:**
 - `ping`/`icmp` (6) precedes `flood`/`ddos` (7) so that `ping-flood` matches Ping of Death rather than DDoS Attack.
-- Specific scanner tools `nmap`/`masscan`/`zmap`/`iptables` (10) precede generic `scan` (14) so that `iptables-scan-multi_ports` maps only to Port Scan.
-- `traversal`/`rce`/`exploit` (12) precede `probing`/`scan` (14) so that `path-traversal-probing` matches Exploited Host rather than Port Scan.
-- `http-spam`/`web-spam` (17) precede `http`/`web` (26) so that `http-spam` matches Web Spam rather than Web App Attack.
-- `http`/`nginx`/`apache` (26) precede `brute`/`-bf` (27) so that `nginx-bf` matches Web App Attack rather than Brute-Force.
+- Specific scanner tools `nmap`/`masscan`/`zmap`/`iptables` (10) precede generic `scan` (15) so that `iptables-scan-multi_ports` maps only to Port Scan.
+- Named brute force (12) precedes the exploit, VPN and web rules so that `fortinet-vpn-bruteforce`, `openvpn-bf` and `web-bruteforce` match Brute-Force. An address that attacks a VPN server is not a VPN exit.
+- `traversal`/`rce`/`exploit` (13) precede `probing`/`scan` (15) so that `path-traversal-probing` matches Exploited Host rather than Port Scan.
+- `http-spam`/`web-spam` (18) precede `http`/`web` (27) so that `http-spam` matches Web Spam rather than Web App Attack.
+- `http`/`nginx`/`apache` (27) precede `brute`/`-bf` (28) so that `nginx-bf` matches Web App Attack rather than Brute-Force.
 
-Note: Pattern matching uses substring search (`strings.Contains`), not anchored matching. A scenario containing `ssh` anywhere will match priority 1 before priority 27 (`brute`, `-bf`).
+Note: Patterns use substring search (`strings.Contains`), so a scenario containing `ssh` anywhere matches priority 1 before priority 28 (`brute`, `-bf`). Keywords that also occur inside unrelated words are matched as whole words: `rce` matches `netgear_rce` but not `resource`, `tor` matches `tor-exit-node` but not `qbittorrent`, and `port` matches `port_forwarding` but not `teleport`.
 
 ### AbuseIPDB Category Reference
 

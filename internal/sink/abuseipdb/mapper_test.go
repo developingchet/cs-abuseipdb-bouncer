@@ -63,7 +63,11 @@ func TestMapScenario(t *testing.T) {
 		{"appsec-native", []int{CatWebAppAttack}, "appsec native"},
 		{"vpatch-env-access", []int{CatWebAppAttack}, "vpatch"},
 
-		// Priority 12: Exploits -- precedes probing/scan so "path-traversal-probing" matches traversal not probing
+		// Priority 12: Named brute force
+		{"bruteforce", []int{CatBruteForce}, "plain bruteforce"},
+		{"fortigate-vpn-bf", []int{CatBruteForce}, "vpn brute force"},
+
+		// Priority 13: Exploits -- precedes probing/scan so "path-traversal-probing" matches traversal not probing
 		{"http-backdoors-attempts", []int{CatWebAppAttack, CatExploitedHost}, "backdoor"},
 		{"path-traversal-probing", []int{CatWebAppAttack, CatExploitedHost}, "path traversal"},
 		{"apache-log4j2-cve-2021-44228", []int{CatWebAppAttack, CatExploitedHost}, "log4j (matches log4 pattern)"},
@@ -71,54 +75,53 @@ func TestMapScenario(t *testing.T) {
 		{"lfi-attempt", []int{CatWebAppAttack, CatExploitedHost}, "LFI"},
 		{"rfi-attempt", []int{CatWebAppAttack, CatExploitedHost}, "RFI"},
 
-		// Priority 13: CVE
+		// Priority 14: CVE
 		{"grafana-cve-2021-43798", []int{CatWebAppAttack, CatExploitedHost}, "grafana CVE"},
 
-		// Priority 14: Probing/Scanning (generic)
+		// Priority 15: Probing/Scanning (generic)
 		{"http-probing", []int{CatPortScan, CatWebAppAttack}, "http probing"},
 
-		// Priority 15: IoT
+		// Priority 16: IoT
 		{"mirai-generic", []int{CatIoTTargeted, CatExploitedHost}, "mirai"},
 		{"telnet-bf", []int{CatIoTTargeted, CatExploitedHost}, "telnet"},
 
-		// Priority 16: Email spam
+		// Priority 17: Email spam
 		{"smtp-spam", []int{CatEmailSpam, CatBruteForce}, "smtp spam"},
 		{"imap-bf", []int{CatEmailSpam, CatBruteForce}, "imap brute force"},
 
-		// Priority 17: Web spam -- precedes http/web so "http-spam" matches web spam not web app attack
+		// Priority 18: Web spam -- precedes http/web so "http-spam" matches web spam not web app attack
 		{"http-spam", []int{CatWebSpam, CatBlogSpam}, "http spam"},
 		{"blog-comment-spam", []int{CatWebSpam, CatBlogSpam}, "blog comment spam"},
 
-		// Priority 18: Phishing
+		// Priority 19: Phishing
 		{"phishing-url", []int{CatPhishing}, "phishing"},
 
-		// Priority 19: Spoofing
+		// Priority 20: Spoofing
 		{"ip-spoofing", []int{CatSpoofing}, "spoofing"},
 
-		// Priority 20: VPN
+		// Priority 21: VPN
 		{"vpn-detection", []int{CatVPNIP}, "vpn"},
 
-		// Priority 21: DNS
+		// Priority 22: DNS
 		{"dns-amplification", []int{CatDNSCompromise}, "dns"},
 
-		// Priority 22: VoIP
+		// Priority 23: VoIP
 		{"voip-bf", []int{CatFraudVoIP}, "voip"},
 
-		// Priority 23: Fraud
+		// Priority 24: Fraud
 		{"credit-card-fraud", []int{CatFraudOrders}, "fraud"},
 
-		// Priority 24: Authelia
+		// Priority 25: Authelia
 		{"LePresidente/authelia-bf", []int{CatBruteForce}, "authelia brute force"},
 
-		// Priority 25: Port scan (generic)
-		// (no dedicated test case -- "port" is a substring of many things;
-		//  nmap/masscan/iptables are already covered at Priority 10)
+		// Priority 26: Port scan (generic)
+		{"closed-port-access", []int{CatPortScan}, "port as a whole word"},
 
-		// Priority 26: Generic web -- precedes brute/-bf so "nginx-bf" matches nginx not -bf
+		// Priority 27: Generic web -- precedes brute/-bf so "nginx-bf" matches nginx not -bf
 		{"nginx-bf", []int{CatWebAppAttack}, "nginx brute force"},
 		{"apache-generic", []int{CatWebAppAttack}, "apache generic"},
 
-		// Priority 27: Generic brute force
+		// Priority 28: Generic brute force
 		{"generic-bf", []int{CatBruteForce}, "generic brute force"},
 		{"rdp-bf", []int{CatBruteForce}, "rdp brute force"},
 		{"sip-bf", []int{CatBruteForce}, "sip brute force"},
@@ -149,7 +152,7 @@ func TestMapScenario_AuthorPrefixStripping(t *testing.T) {
 }
 
 func TestMapScenario_PriorityOrdering(t *testing.T) {
-	// "ssh" (P1) before "cve" (P13): "ssh-cve-2024-6387" matches SSH
+	// "ssh" (P1) before "cve" (P14): "ssh-cve-2024-6387" matches SSH
 	result := MapScenario("ssh-cve-2024-6387")
 	assert.Equal(t, []int{CatSSH, CatBruteForce}, result,
 		"ssh should match before cve in priority ordering")
@@ -159,18 +162,74 @@ func TestMapScenario_PriorityOrdering(t *testing.T) {
 	assert.Equal(t, []int{CatPingOfDeath}, result,
 		"ping should match before flood in priority ordering")
 
-	// "traversal" (P12) before "probing" (P14): "path-traversal-probing" matches Exploited Host
+	// "traversal" (P13) before "probing" (P15): "path-traversal-probing" matches Exploited Host
 	result = MapScenario("path-traversal-probing")
 	assert.Equal(t, []int{CatWebAppAttack, CatExploitedHost}, result,
 		"traversal should match before probing in priority ordering")
 
-	// "probing" (P14) before "http" (P26): "http-probing" matches PortScan+WebApp not just WebApp
+	// "probing" (P15) before "http" (P27): "http-probing" matches PortScan+WebApp not just WebApp
 	result = MapScenario("http-probing")
 	assert.Equal(t, []int{CatPortScan, CatWebAppAttack}, result,
 		"probing should match before http in priority ordering")
 
-	// "nginx" (P26) before "-bf" (P27): "nginx-bf" matches WebAppAttack not BruteForce
+	// "nginx" (P27) before "-bf" (P28): "nginx-bf" matches WebAppAttack not BruteForce
 	result = MapScenario("nginx-bf")
 	assert.Equal(t, []int{CatWebAppAttack}, result,
 		"nginx should match before -bf in priority ordering")
+}
+
+// TestMapScenario_KeywordInsideWord uses scenario names from the CrowdSec Hub
+// and typical manual reasons that contain a short keyword inside a longer word.
+func TestMapScenario_KeywordInsideWord(t *testing.T) {
+	tests := []struct {
+		scenario string
+		inside   string
+		expected []int
+	}{
+		{"crowdsecurity/fortinet-vpn-bruteforce", "rce", []int{CatBruteForce}},
+		{"crowdsecurity/kasm-bruteforce", "rce", []int{CatBruteForce}},
+		{"crowdsecurity/k8s-audit-api-server-bruteforce", "rce", []int{CatBruteForce}},
+		{"gilbsgilbs/qbittorrent-bf", "tor", []int{CatBruteForce}},
+		{"crowdsecurity/teleport-bf", "port", []int{CatBruteForce}},
+		{"pserranoa/openvpn-bf", "vpn", []int{CatBruteForce}},
+		{"brute force", "rce", []int{CatBruteForce}},
+		{"brute-force", "rce", []int{CatBruteForce}},
+		{"directory-bruteforce", "tor", []int{CatBruteForce}},
+		{"scraping", "ping", []int{CatBadWebBot}},
+		{"abuse report", "port", []int{CatHacking}},
+		{"riot-control", "iot", []int{CatHacking}},
+		{"wildcard-lookup", "card", []int{CatHacking}},
+		{"resource-exhaustion", "rce", []int{CatHacking}},
+		{"sqlite-access", "sqli", []int{CatHacking}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.scenario, func(t *testing.T) {
+			assert.Equal(t, tt.expected, MapScenario(tt.scenario), "%q occurs inside a longer word", tt.inside)
+		})
+	}
+}
+
+// TestMapScenario_KeywordAsWord checks that the keywords matched as whole
+// words are recognised next to every separator.
+func TestMapScenario_KeywordAsWord(t *testing.T) {
+	tests := []struct {
+		scenario string
+		expected []int
+	}{
+		{"crowdsecurity/netgear_rce", []int{CatWebAppAttack, CatExploitedHost}},
+		{"crowdsecurity/http-sqli-probing", []int{CatSQLInjection, CatWebAppAttack}},
+		{"SQLInjection", []int{CatSQLInjection, CatWebAppAttack}},
+		{"Tor exit node", []int{CatOpenProxy}},
+		{"ping flood", []int{CatPingOfDeath}},
+		{"iot_botnet", []int{CatIoTTargeted, CatExploitedHost}},
+		{"multi_ports", []int{CatPortScan}},
+		{"credit card testing", []int{CatFraudOrders}},
+		{"rdp login attempts", []int{CatBruteForce}},
+		{"crowdsecurity/proftpd-bf", []int{CatFTPBruteForce, CatBruteForce}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.scenario, func(t *testing.T) {
+			assert.Equal(t, tt.expected, MapScenario(tt.scenario))
+		})
+	}
 }
