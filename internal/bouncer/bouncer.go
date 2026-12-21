@@ -175,8 +175,12 @@ func (b *Bouncer) Run(ctx context.Context) error {
 	if err := b.stream.Init(); err != nil {
 		return err
 	}
-	if b.stream.APIClient != nil && b.stream.APIClient.GetClient() != nil && b.cfg.LAPITimeout > 0 {
-		b.stream.APIClient.GetClient().Timeout = b.cfg.LAPITimeout
+	if b.stream.APIClient != nil && b.stream.APIClient.GetClient() != nil {
+		client := b.stream.APIClient.GetClient()
+		client.Transport = fullStreamTransport{base: client.Transport}
+		if b.cfg.LAPITimeout > 0 {
+			client.Timeout = b.cfg.LAPITimeout
+		}
 	}
 
 	// Start metrics / health HTTP server.

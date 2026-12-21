@@ -193,6 +193,8 @@ Impossible-travel scenarios detect account compromise by correlating authenticat
 
 Community blocklist (CAPI) IPs are already globally aggregated by CrowdSec. Re-reporting them to AbuseIPDB is redundant and wastes daily quota. Only locally-detected decisions (`crowdsec` origin from scenario matching) and manual decisions (`cscli` origin) are eligible.
 
+An address can have both. By default the LAPI stream sends only the longest decision per address, whatever its origin, so a 4-hour ban from a local scenario would be hidden behind a blocklist entry that has several days left. The bouncer therefore requests the stream with `dedup=false` and applies the origin filter itself. go-cs-bouncer has no option for the parameter, so `fullStreamTransport` (`internal/bouncer/lapi.go`) adds it to the stream requests, and only to those. An LAPI that does not know the parameter ignores it, and local detections of listed addresses stay hidden there. When one address has several eligible decisions, the per-IP cooldown keeps them to one report per window.
+
 ### Manual Decision Reasons
 
 For a `cscli` decision the scenario is the operator's `-R`/`--reason` text, and AbuseIPDB publishes it in the report comment. When no reason is given, cscli records `manual '<type>' from '<machine login>'`, and the login can identify the host. `decision.PublicScenario` replaces a `cscli` reason of exactly that form with `manual decision`; a reason the operator wrote is passed through unchanged.
