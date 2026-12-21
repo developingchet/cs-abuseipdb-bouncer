@@ -2,7 +2,6 @@ package bouncer
 
 import (
 	"context"
-	"errors"
 	"net"
 	"net/http"
 	"net/netip"
@@ -46,6 +45,7 @@ func (f *fakeSink) Report(_ context.Context, r *sink.Report) error {
 func (f *fakeSink) Close() error { return nil }
 
 // newTestBouncer creates a Bouncer wired to an in-memory store and a fakeSink.
+// Decisions go through it with processStreamDecision.
 func newTestBouncer(t *testing.T, dailyLimit int, cooldown time.Duration) (*Bouncer, *fakeSink) {
 	t.Helper()
 
@@ -59,62 +59,36 @@ func newTestBouncer(t *testing.T, dailyLimit int, cooldown time.Duration) (*Boun
 
 	fs := &fakeSink{}
 	b := &Bouncer{
-		cfg:     cfg,
-		sinks:   []sink.Sink{fs},
-		filters: buildFilters(cfg, store),
-		store:   store,
+		cfg:        cfg,
+		sinks:      []sink.Sink{fs},
+		preFilters: buildPreQueueFilters(cfg),
+		store:      store,
 	}
 	return b, fs
 }
 
-func strPtr(s string) *string { return &s }
+// processStreamDecision delivers d as one LAPI stream batch and returns once
+// the workers have handled it.
+func processStreamDecision(b *Bouncer, d *models.Decision) {
+	b.pool = newWorkerPool(context.Background(), 1, 4, b.store, b.sinks, b.telemetry, nil)
+	b.handleStreamBatch(&models.DecisionsStreamResponse{New: models.GetDecisionsResponse{d}})
+	b.pool.stop()
+}
 
 func TestProcessDecision_PassesValidDecision(t *testing.T) {
 	b, fs := newTestBouncer(t, 1000, time.Minute)
 
-	b.processDecision(
-		context.Background(),
-		strPtr("203.0.113.42"),
-		strPtr("crowdsec"),
-		strPtr("crowdsecurity/ssh-bf"),
-		strPtr("Ip"),
-		strPtr("24h"),
-		"add",
-	)
+	processStreamDecision(b, streamDecision("203.0.113.42", "crowdsec", "crowdsecurity/ssh-bf"))
 
 	require.Len(t, fs.reports, 1)
 	assert.Equal(t, "203.0.113.42", fs.reports[0].IP)
 	assert.Equal(t, "crowdsecurity/ssh-bf", fs.reports[0].Scenario)
 }
 
-func TestProcessDecision_FiltersDeleteAction(t *testing.T) {
-	b, fs := newTestBouncer(t, 1000, time.Minute)
-
-	b.processDecision(
-		context.Background(),
-		strPtr("203.0.113.42"),
-		strPtr("crowdsec"),
-		strPtr("crowdsecurity/ssh-bf"),
-		strPtr("Ip"),
-		strPtr("24h"),
-		"del", // ActionFilter should reject this
-	)
-
-	assert.Empty(t, fs.reports)
-}
-
 func TestProcessDecision_FiltersPrivateIP(t *testing.T) {
 	b, fs := newTestBouncer(t, 1000, time.Minute)
 
-	b.processDecision(
-		context.Background(),
-		strPtr("192.168.1.1"),
-		strPtr("crowdsec"),
-		strPtr("crowdsecurity/ssh-bf"),
-		strPtr("Ip"),
-		strPtr("24h"),
-		"add",
-	)
+	processStreamDecision(b, streamDecision("192.168.1.1", "crowdsec", "crowdsecurity/ssh-bf"))
 
 	assert.Empty(t, fs.reports)
 }
@@ -122,15 +96,7 @@ func TestProcessDecision_FiltersPrivateIP(t *testing.T) {
 func TestProcessDecision_FiltersCAPIOrigin(t *testing.T) {
 	b, fs := newTestBouncer(t, 1000, time.Minute)
 
-	b.processDecision(
-		context.Background(),
-		strPtr("203.0.113.42"),
-		strPtr("CAPI"),
-		strPtr("crowdsecurity/ssh-bf"),
-		strPtr("Ip"),
-		strPtr("24h"),
-		"add",
-	)
+	processStreamDecision(b, streamDecision("203.0.113.42", "CAPI", "crowdsecurity/ssh-bf"))
 
 	assert.Empty(t, fs.reports)
 }
@@ -138,15 +104,9 @@ func TestProcessDecision_FiltersCAPIOrigin(t *testing.T) {
 func TestProcessDecision_FiltersRangeScope(t *testing.T) {
 	b, fs := newTestBouncer(t, 1000, time.Minute)
 
-	b.processDecision(
-		context.Background(),
-		strPtr("203.0.113.0/24"),
-		strPtr("crowdsec"),
-		strPtr("crowdsecurity/ssh-bf"),
-		strPtr("Range"),
-		strPtr("24h"),
-		"add",
-	)
+	d := streamDecision("203.0.113.0/24", "crowdsec", "crowdsecurity/ssh-bf")
+	*d.Scope = "Range"
+	processStreamDecision(b, d)
 
 	assert.Empty(t, fs.reports)
 }
@@ -155,15 +115,7 @@ func TestProcessDecision_MalformedValueTouchesNoState(t *testing.T) {
 	b, fs := newTestBouncer(t, 1000, time.Minute)
 
 	for _, v := range []string{"not-an-ip", "203.0.113.0/24", "203.0.113.256", "fe80::1%eth0"} {
-		b.processDecision(
-			context.Background(),
-			strPtr(v),
-			strPtr("crowdsec"),
-			strPtr("crowdsecurity/ssh-bf"),
-			strPtr("Ip"),
-			strPtr("24h"),
-			"add",
-		)
+		processStreamDecision(b, streamDecision(v, "crowdsec", "crowdsecurity/ssh-bf"))
 		assert.True(t, b.store.CooldownAllow(v), "no cooldown for %q", v)
 	}
 
@@ -174,15 +126,7 @@ func TestProcessDecision_MalformedValueTouchesNoState(t *testing.T) {
 func TestProcessDecision_ReportsCanonicalAddress(t *testing.T) {
 	b, fs := newTestBouncer(t, 1000, time.Minute)
 
-	b.processDecision(
-		context.Background(),
-		strPtr("::ffff:203.0.113.42"),
-		strPtr("crowdsec"),
-		strPtr("crowdsecurity/ssh-bf"),
-		strPtr("Ip"),
-		strPtr("24h"),
-		"add",
-	)
+	processStreamDecision(b, streamDecision("::ffff:203.0.113.42", "crowdsec", "crowdsecurity/ssh-bf"))
 
 	require.Len(t, fs.reports, 1)
 	assert.Equal(t, "203.0.113.42", fs.reports[0].IP)
@@ -300,15 +244,7 @@ func TestHandleStreamBatch_RetryQueueHoldsNeutralReason(t *testing.T) {
 func TestProcessDecision_ManualDefaultReasonReportedNeutral(t *testing.T) {
 	b, fs := newTestBouncer(t, 1000, time.Minute)
 
-	b.processDecision(
-		context.Background(),
-		strPtr("203.0.113.42"),
-		strPtr("cscli"),
-		strPtr("manual 'ban' from 'web-01'"),
-		strPtr("Ip"),
-		strPtr("4h"),
-		"add",
-	)
+	processStreamDecision(b, streamDecision("203.0.113.42", "cscli", "manual 'ban' from 'web-01'"))
 
 	require.Len(t, fs.reports, 1)
 	assert.Equal(t, decision.ManualReason, fs.reports[0].Scenario)
@@ -317,15 +253,7 @@ func TestProcessDecision_ManualDefaultReasonReportedNeutral(t *testing.T) {
 func TestProcessDecision_FiltersImpossibleTravel(t *testing.T) {
 	b, fs := newTestBouncer(t, 1000, time.Minute)
 
-	b.processDecision(
-		context.Background(),
-		strPtr("203.0.113.42"),
-		strPtr("crowdsec"),
-		strPtr("crowdsecurity/impossible-travel"),
-		strPtr("Ip"),
-		strPtr("24h"),
-		"add",
-	)
+	processStreamDecision(b, streamDecision("203.0.113.42", "crowdsec", "crowdsecurity/impossible-travel"))
 
 	assert.Empty(t, fs.reports)
 }
@@ -334,27 +262,11 @@ func TestProcessDecision_CooldownPreventsDuplicate(t *testing.T) {
 	b, fs := newTestBouncer(t, 1000, time.Minute)
 
 	// First report should succeed.
-	b.processDecision(
-		context.Background(),
-		strPtr("203.0.113.42"),
-		strPtr("crowdsec"),
-		strPtr("crowdsecurity/ssh-bf"),
-		strPtr("Ip"),
-		strPtr("24h"),
-		"add",
-	)
+	processStreamDecision(b, streamDecision("203.0.113.42", "crowdsec", "crowdsecurity/ssh-bf"))
 	require.Len(t, fs.reports, 1)
 
 	// Second report within cooldown window should be suppressed.
-	b.processDecision(
-		context.Background(),
-		strPtr("203.0.113.42"),
-		strPtr("crowdsec"),
-		strPtr("crowdsecurity/ssh-bf"),
-		strPtr("Ip"),
-		strPtr("24h"),
-		"add",
-	)
+	processStreamDecision(b, streamDecision("203.0.113.42", "crowdsec", "crowdsecurity/ssh-bf"))
 	assert.Len(t, fs.reports, 1)
 }
 
@@ -362,57 +274,15 @@ func TestProcessDecision_QuotaExhausted(t *testing.T) {
 	b, fs := newTestBouncer(t, 1, 1*time.Second) // cooldown of 1s so IPs don't block each other
 
 	// First report consumes the entire daily quota.
-	b.processDecision(
-		context.Background(),
-		strPtr("203.0.113.1"),
-		strPtr("crowdsec"),
-		strPtr("crowdsecurity/ssh-bf"),
-		strPtr("Ip"),
-		strPtr("24h"),
-		"add",
-	)
+	processStreamDecision(b, streamDecision("203.0.113.1", "crowdsec", "crowdsecurity/ssh-bf"))
 	require.Len(t, fs.reports, 1)
 
 	// Sleep past cooldown so IP isn't blocked by cooldown filter.
 	time.Sleep(1100 * time.Millisecond)
 
 	// Second IP should be blocked by quota filter.
-	b.processDecision(
-		context.Background(),
-		strPtr("203.0.113.2"),
-		strPtr("crowdsec"),
-		strPtr("crowdsecurity/ssh-bf"),
-		strPtr("Ip"),
-		strPtr("24h"),
-		"add",
-	)
+	processStreamDecision(b, streamDecision("203.0.113.2", "crowdsec", "crowdsecurity/ssh-bf"))
 	assert.Len(t, fs.reports, 1, "quota exhausted: second report should be filtered")
-}
-
-func TestProcessDecision_SinkError_DoesNotRecordState(t *testing.T) {
-	store := storage.NewMemStore(1000, time.Minute)
-	cfg := &config.Config{DailyLimit: 1000, CooldownDuration: time.Minute}
-	fs := &fakeSink{err: errors.New("simulated API failure")}
-	b := &Bouncer{
-		cfg:     cfg,
-		sinks:   []sink.Sink{fs},
-		filters: buildFilters(cfg, store),
-		store:   store,
-	}
-
-	b.processDecision(
-		context.Background(),
-		strPtr("203.0.113.42"),
-		strPtr("crowdsec"),
-		strPtr("crowdsecurity/ssh-bf"),
-		strPtr("Ip"),
-		strPtr("24h"),
-		"add",
-	)
-
-	// Quota and cooldown must not be recorded when the sink returned an error.
-	assert.Equal(t, 0, store.QuotaCount())
-	assert.True(t, store.CooldownAllow("203.0.113.42"), "cooldown should not be set after sink failure")
 }
 
 func TestProcessDecision_NilPointers(t *testing.T) {
@@ -420,45 +290,9 @@ func TestProcessDecision_NilPointers(t *testing.T) {
 
 	// Should not panic on nil pointer inputs.
 	assert.NotPanics(t, func() {
-		b.processDecision(context.Background(), nil, nil, nil, nil, nil, "add")
+		processStreamDecision(b, &models.Decision{})
 	})
 	assert.Empty(t, fs.reports)
-}
-
-func TestQuotaFilter(t *testing.T) {
-	store := storage.NewMemStore(2, time.Minute)
-
-	f := quotaFilter(store)
-	d := &decision.Decision{Value: "203.0.113.42"}
-
-	assert.Nil(t, f(d))
-	require.NoError(t, store.QuotaRecord())
-
-	assert.Nil(t, f(d))
-	require.NoError(t, store.QuotaRecord())
-
-	// Quota exhausted -- filter should reject.
-	reason := f(d)
-	require.NotNil(t, reason)
-	assert.Equal(t, "quota", reason.Filter)
-}
-
-func TestCooldownFilter(t *testing.T) {
-	store := storage.NewMemStore(1000, time.Minute)
-
-	f := cooldownFilter(store)
-	d := &decision.Decision{Value: "203.0.113.42"}
-
-	// First check: no cooldown active.
-	assert.Nil(t, f(d))
-
-	// Record cooldown.
-	require.NoError(t, store.CooldownRecord("203.0.113.42"))
-
-	// Second check: cooldown active.
-	reason := f(d)
-	require.NotNil(t, reason)
-	assert.Equal(t, "cooldown", reason.Filter)
 }
 
 func TestBuildPreQueueFilters_Whitelist(t *testing.T) {

@@ -439,7 +439,7 @@ Every release pipeline runs `aquasecurity/trivy-action` against the linux/amd64 
 All packages have `_test.go` files with table-driven tests. External dependencies are mocked:
 
 - **AbuseIPDB API:** `httptest.NewServer` in `client_test.go` -- no real API calls in tests
-- **CrowdSec LAPI:** `bouncer_test.go` calls `processDecision` directly with typed arguments. `runtime_test.go` builds a real `StreamBouncer` and runs `Run` against an `httptest.NewServer` fake LAPI
+- **CrowdSec LAPI:** `bouncer_test.go` passes stream batches to `handleStreamBatch`, with a real worker pool behind it. `runtime_test.go` builds a real `StreamBouncer` and runs `Run` against an `httptest.NewServer` fake LAPI
 - **Filesystem:** `t.TempDir()` provides isolated, automatically-cleaned directories for bbolt tests
 
 ### Concurrency Tests

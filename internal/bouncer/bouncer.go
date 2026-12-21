@@ -31,8 +31,7 @@ import (
 type Bouncer struct {
 	cfg        *config.Config
 	sinks      []sink.Sink
-	filters    []decision.Filter // full pipeline used by processDecision (synchronous path / tests)
-	preFilters []decision.Filter // pre-queue pipeline used by Run (worker pool path, no quota/cooldown)
+	preFilters []decision.Filter // pre-queue pipeline (stateless; the workers check cooldown and quota)
 	store      storage.Store     // bbolt-backed persistent state (daily quota + per-IP cooldown)
 	stream     *csbouncer.StreamBouncer
 	httpSrv    *http.Server // nil when MetricsAddr == ""
@@ -61,7 +60,6 @@ func New(cfg *config.Config, sinks []sink.Sink) (*Bouncer, error) {
 	b := &Bouncer{
 		cfg:        cfg,
 		sinks:      sinks,
-		filters:    buildFilters(cfg, store),
 		preFilters: buildPreQueueFilters(cfg),
 		store:      store,
 		health:     newHealthState(cfg.PollInterval, time.Now),
@@ -131,9 +129,6 @@ func isLoopbackAddr(addr string) bool {
 // min_duration) run first so that the majority of decisions are rejected
 // before any storage I/O occurs. invalid_ip also canonicalises Value, so it
 // precedes every filter and stage that reads Value as an address.
-// Quota and cooldown are intentionally last in buildFilters because they
-// involve storage reads and must only be charged for decisions that have
-// already passed all stateless gates.
 func buildPreQueueFilters(cfg *config.Config) []decision.Filter {
 	filters := []decision.Filter{
 		decision.ActionFilter("add"),
@@ -161,45 +156,6 @@ func decisionTypesLabel(types []string) string {
 		return "*"
 	}
 	return strings.Join(types, ",")
-}
-
-// buildFilters constructs the full ordered filter pipeline including quota and
-// cooldown checks. Kept for use by processDecision and existing unit tests.
-func buildFilters(cfg *config.Config, store storage.Store) []decision.Filter {
-	return []decision.Filter{
-		decision.ActionFilter("add"),
-		decision.ScenarioExclude("impossible-travel", "impossible_travel"),
-		decision.OriginAllow("crowdsec", "cscli"),
-		decision.ScopeAllow("ip"),
-		decision.ValueRequired(),
-		decision.IPValue(),
-		decision.PrivateIPReject(),
-		decision.MinDurationFilter(cfg.MinDuration),
-		quotaFilter(store),
-		cooldownFilter(store),
-	}
-}
-
-// quotaFilter returns a Filter that rejects decisions when the daily quota
-// is exhausted.
-func quotaFilter(store storage.Store) decision.Filter {
-	return func(d *decision.Decision) *decision.SkipReason {
-		if !store.QuotaAllow() {
-			return &decision.SkipReason{Filter: "quota", Detail: "daily limit reached"}
-		}
-		return nil
-	}
-}
-
-// cooldownFilter returns a Filter that rejects decisions for IPs that were
-// reported within the cooldown window.
-func cooldownFilter(store storage.Store) decision.Filter {
-	return func(d *decision.Decision) *decision.SkipReason {
-		if !store.CooldownAllow(d.Value) {
-			return &decision.SkipReason{Filter: "cooldown", Detail: "reported recently"}
-		}
-		return nil
-	}
 }
 
 // Run starts the LAPI stream and processes decisions until ctx is cancelled.
@@ -403,78 +359,6 @@ func (b *Bouncer) Close() {
 		if err := s.Close(); err != nil {
 			log.Warn().Err(err).Str("sink", s.Name()).Msg("sink close failed")
 		}
-	}
-}
-
-// processDecision runs a single decision through the full filter pipeline
-// (including quota/cooldown) and, if it passes, reports it to all configured
-// sinks. This synchronous path is retained for unit tests in bouncer_test.go.
-func (b *Bouncer) processDecision(
-	ctx context.Context,
-	value, origin, scenario, scope, duration *string,
-	action string,
-) {
-	d := &decision.Decision{
-		Action:   action,
-		Origin:   ptrStr(origin),
-		Scenario: decision.PublicScenario(ptrStr(origin), ptrStr(scenario)),
-		Scope:    ptrStr(scope),
-		Value:    ptrStr(value),
-		Duration: ptrStr(duration),
-	}
-
-	metrics.DecisionsProcessed.Inc()
-
-	log.Debug().
-		Str("ip", d.Value).
-		Str("origin", d.Origin).
-		Str("scenario", d.Scenario).
-		Str("scope", d.Scope).
-		Str("action", d.Action).
-		Msg("decision received")
-
-	reason := decision.Pipeline(b.filters, d)
-	if reason != nil {
-		metrics.DecisionsSkipped.WithLabelValues(reason.Filter).Inc()
-		log.Debug().
-			Str("ip", d.Value).
-			Str("filter", reason.Filter).
-			Str("detail", reason.Detail).
-			Msg("decision filtered")
-		return
-	}
-
-	r := &sink.Report{
-		IP:       d.Value,
-		Scenario: d.Scenario,
-	}
-
-	reported := false
-	for _, s := range b.sinks {
-		if err := s.Report(ctx, r); err != nil {
-			log.Error().Err(err).Str("sink", s.Name()).Str("ip", d.Value).Msg("report failed")
-			continue
-		}
-		log.Info().Str("ip", d.Value).Str("sink", s.Name()).Msg("reported")
-		reported = true
-	}
-
-	if reported {
-		metrics.ReportsSent.Inc()
-		if b.telemetry != nil {
-			b.telemetry.IncProcessed()
-		}
-		if err := b.store.CooldownRecord(d.Value); err != nil {
-			log.Warn().Err(err).Str("ip", d.Value).Msg("failed to record cooldown")
-		}
-		if err := b.store.QuotaRecord(); err != nil {
-			log.Warn().Err(err).Msg("failed to record quota")
-		}
-		metrics.QuotaRemaining.Set(float64(b.store.QuotaRemaining()))
-		log.Info().
-			Int("daily", b.store.QuotaCount()).
-			Int("limit", b.store.QuotaLimit()).
-			Msg("quota updated")
 	}
 }
 

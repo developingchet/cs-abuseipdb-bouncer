@@ -634,31 +634,6 @@ func TestIsLoopbackAddr(t *testing.T) {
 	}
 }
 
-func TestProcessDecision_TelemetryAndRecordWarningsBranches(t *testing.T) {
-	store := &recordErrorStore{}
-	cfg := &config.Config{DailyLimit: 1000, CooldownDuration: time.Minute}
-	rs := &recordingSink{}
-	b := &Bouncer{
-		cfg:       cfg,
-		sinks:     []sink.Sink{rs},
-		filters:   buildFilters(cfg, store),
-		store:     store,
-		telemetry: telemetry.NewCounter(),
-	}
-
-	b.processDecision(
-		context.Background(),
-		strPtr("203.0.113.45"),
-		strPtr("crowdsec"),
-		strPtr("crowdsecurity/ssh-bf"),
-		strPtr("Ip"),
-		strPtr("1h"),
-		"add",
-	)
-	assert.Equal(t, 1, rs.Count())
-	assert.Equal(t, int64(1), b.telemetry.Processed())
-}
-
 func TestClose_LogsWarningBranches(t *testing.T) {
 	b := &Bouncer{
 		httpSrv: &http.Server{},
@@ -743,27 +718,3 @@ func (s *closeErrSink) Close() error                               { return erro
 func osWriteFile(path string, b []byte) error {
 	return os.WriteFile(path, b, 0o600)
 }
-
-type recordErrorStore struct{}
-
-func (s *recordErrorStore) QuotaAllow() bool                                  { return true }
-func (s *recordErrorStore) QuotaCount() int                                   { return 0 }
-func (s *recordErrorStore) QuotaLimit() int                                   { return 1000 }
-func (s *recordErrorStore) QuotaRemaining() int                               { return 999 }
-func (s *recordErrorStore) QuotaRelease() error                               { return nil }
-func (s *recordErrorStore) QuotaRecord() error                                { return errors.New("quota record failed") }
-func (s *recordErrorStore) QuotaConsume() (bool, error)                       { return true, nil }
-func (s *recordErrorStore) CooldownAllow(string) bool                         { return true }
-func (s *recordErrorStore) CooldownRecord(string) error                       { return errors.New("cooldown record failed") }
-func (s *recordErrorStore) CooldownPrune() error                              { return nil }
-func (s *recordErrorStore) CooldownConsume(string) (bool, error)              { return true, nil }
-func (s *recordErrorStore) Admit(string) (storage.Admission, error)           { return storage.AdmitGranted, nil }
-func (s *recordErrorStore) RetryEnqueue(string, string, time.Time, int) error { return nil }
-func (s *recordErrorStore) RetryDequeue(time.Time, int) ([]storage.RetryRecord, error) {
-	return nil, nil
-}
-func (s *recordErrorStore) RetryDelete(string) error   { return nil }
-func (s *recordErrorStore) RetryCount() (int, error)   { return 0, nil }
-func (s *recordErrorStore) RetryPrune(time.Time) error { return nil }
-func (s *recordErrorStore) DBPath() string             { return "" }
-func (s *recordErrorStore) Close() error               { return nil }
