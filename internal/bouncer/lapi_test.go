@@ -63,9 +63,14 @@ func streamJSON(id int, origin, ip, duration string) string {
 		id, duration, origin, ip)
 }
 
-// runBouncer runs a bouncer on cfg until d after its first LAPI pull and
-// returns the number of reports.
-func runBouncer(t *testing.T, cfg *config.Config, d time.Duration) int {
+// waitLimit bounds how long a test waits for something that must happen. It
+// only matters when the test fails, so it is generous.
+const waitLimit = 30 * time.Second
+
+// runBouncer runs a bouncer on cfg until the decisions of its first LAPI pull
+// are handled and every condition in until holds, and returns the number of
+// reports.
+func runBouncer(t *testing.T, cfg *config.Config, until ...func() bool) int {
 	t.Helper()
 	rs := &recordingSink{}
 	b, err := New(cfg, []sink.Sink{rs})
@@ -75,11 +80,15 @@ func runBouncer(t *testing.T, cfg *config.Config, d time.Duration) int {
 	ctx, cancel := context.WithCancel(context.Background())
 	errCh := make(chan error, 1)
 	go func() { errCh <- b.Run(ctx) }()
-	assert.Eventually(t, func() bool {
-		_, err := b.health.ready()
-		return err == nil
-	}, 10*time.Second, 5*time.Millisecond, "no LAPI pull")
-	time.Sleep(d)
+
+	// Batches are read one at a time, so a second pull means that the first
+	// batch has been submitted. Run lets the workers finish it before it returns.
+	var first int64
+	pulled := func() bool { first = b.health.lastLAPIPull.Load(); return first != 0 }
+	pulledAgain := func() bool { return b.health.lastLAPIPull.Load() != first }
+	for _, condition := range append([]func() bool{pulled, pulledAgain}, until...) {
+		assert.Eventually(t, condition, waitLimit, 5*time.Millisecond)
+	}
 	cancel()
 	require.NoError(t, <-errCh)
 	return rs.Count()
@@ -92,7 +101,7 @@ func TestRun_ReportsLocalDecisionForBlocklistedIP(t *testing.T) {
 	srv := httptest.NewServer(lapi)
 	defer srv.Close()
 
-	assert.Equal(t, 1, runBouncer(t, baseRunConfig(t, srv.URL), 300*time.Millisecond))
+	assert.Equal(t, 1, runBouncer(t, baseRunConfig(t, srv.URL)))
 }
 
 func TestRun_SeveralDecisionsForOneIP_OneReportPerCooldown(t *testing.T) {
@@ -107,7 +116,7 @@ func TestRun_SeveralDecisionsForOneIP_OneReportPerCooldown(t *testing.T) {
 	cfg := baseRunConfig(t, srv.URL)
 	cfg.CooldownDuration = time.Minute
 	cfg.WorkerCount = 4
-	assert.Equal(t, 1, runBouncer(t, cfg, 300*time.Millisecond))
+	assert.Equal(t, 1, runBouncer(t, cfg))
 }
 
 func TestRun_LAPIWithoutDedupParameter(t *testing.T) {
@@ -116,7 +125,7 @@ func TestRun_LAPIWithoutDedupParameter(t *testing.T) {
 	srv := httptest.NewServer(&streamLAPI{longest: longest, all: longest})
 	defer srv.Close()
 
-	assert.Equal(t, 1, runBouncer(t, baseRunConfig(t, srv.URL), 300*time.Millisecond))
+	assert.Equal(t, 1, runBouncer(t, baseRunConfig(t, srv.URL)))
 }
 
 func TestRun_DedupParameterOnlyOnTheStream(t *testing.T) {
@@ -127,7 +136,8 @@ func TestRun_DedupParameterOnlyOnTheStream(t *testing.T) {
 	cfg := baseRunConfig(t, srv.URL+"/crowdsec/")
 	cfg.UsageMetricsEnabled = true
 	cfg.UsageMetricsInterval = 50 * time.Millisecond
-	runBouncer(t, cfg, 400*time.Millisecond)
+	const usagePath = "/crowdsec/v1/usage-metrics"
+	runBouncer(t, cfg, func() bool { return len(lapi.queriesFor(usagePath)) > 0 })
 
 	stream := lapi.queriesFor("/crowdsec/v1/decisions/stream")
 	require.NotEmpty(t, stream)
@@ -135,9 +145,7 @@ func TestRun_DedupParameterOnlyOnTheStream(t *testing.T) {
 	for _, q := range stream {
 		assert.Contains(t, q, "dedup=false")
 	}
-	usage := lapi.queriesFor("/crowdsec/v1/usage-metrics")
-	require.NotEmpty(t, usage)
-	for _, q := range usage {
+	for _, q := range lapi.queriesFor(usagePath) {
 		assert.Empty(t, q)
 	}
 }

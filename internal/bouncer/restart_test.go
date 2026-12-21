@@ -54,8 +54,8 @@ func TestRun_RestartDoesNotRepeatReports(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg := expiredCooldownConfig(t, newRestartLAPI(t, func() string { return active }))
-			assert.Equal(t, 1, runBouncer(t, cfg, 250*time.Millisecond))
-			assert.Equal(t, 0, runBouncer(t, cfg, 250*time.Millisecond))
+			assert.Equal(t, 1, runBouncer(t, cfg))
+			assert.Equal(t, 0, runBouncer(t, cfg))
 		})
 	}
 }
@@ -63,10 +63,10 @@ func TestRun_RestartDoesNotRepeatReports(t *testing.T) {
 func TestRun_RestartReportsNewDecisionForSameIP(t *testing.T) {
 	active := activeDecision(7, "")
 	cfg := expiredCooldownConfig(t, newRestartLAPI(t, func() string { return active }))
-	assert.Equal(t, 1, runBouncer(t, cfg, 250*time.Millisecond))
+	assert.Equal(t, 1, runBouncer(t, cfg))
 
 	active += "," + activeDecision(8, "")
-	assert.Equal(t, 1, runBouncer(t, cfg, 250*time.Millisecond))
+	assert.Equal(t, 1, runBouncer(t, cfg))
 }
 
 func TestRun_RestartDoesNotReportDecisionsHeldBackByCooldown(t *testing.T) {
@@ -74,13 +74,13 @@ func TestRun_RestartDoesNotReportDecisionsHeldBackByCooldown(t *testing.T) {
 		return activeDecision(7, "") + "," + activeDecision(8, "")
 	}))
 	cfg.CooldownDuration = time.Hour
-	assert.Equal(t, 1, runBouncer(t, cfg, 250*time.Millisecond))
+	assert.Equal(t, 1, runBouncer(t, cfg))
 
 	store, err := storage.Open(filepath.Join(cfg.DataDir, "state.db"), 1000, -time.Second)
 	require.NoError(t, err)
 	require.NoError(t, store.CooldownRecord("203.0.113.42")) // expired
 	require.NoError(t, store.Close())
-	assert.Equal(t, 0, runBouncer(t, cfg, 250*time.Millisecond))
+	assert.Equal(t, 0, runBouncer(t, cfg))
 }
 
 func TestProcessJob_RemembersHandledDecisions(t *testing.T) {

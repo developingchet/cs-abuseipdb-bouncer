@@ -106,8 +106,8 @@ func TestRun_RestartDoesNotRepeatReportsForRepeatedAddresses(t *testing.T) {
 				active += streamJSON(int(d.id), d.origin, d.ip, d.duration)
 			}
 			cfg := expiredCooldownConfig(t, newRestartLAPI(t, func() string { return active }))
-			assert.Equal(t, 5, runBouncer(t, cfg, 250*time.Millisecond))
-			assert.Equal(t, 0, runBouncer(t, cfg, 250*time.Millisecond))
+			assert.Equal(t, 5, runBouncer(t, cfg))
+			assert.Equal(t, 0, runBouncer(t, cfg))
 		})
 	}
 }

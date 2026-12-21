@@ -133,7 +133,7 @@ func TestFlushRetryQueue_FullBufferKeepsEntries(t *testing.T) {
 	require.Eventually(t, func() bool {
 		b.flushRetryQueue()
 		return retryCount(t, store) == 0
-	}, 5*time.Second, 5*time.Millisecond)
+	}, waitLimit, 5*time.Millisecond)
 	b.pool.stop()
 	assert.Equal(t, due, bs.count(), "every decision is reported exactly once")
 }
@@ -510,7 +510,7 @@ func TestRun_QueuedRetryRespectsWhitelistAfterRestart(t *testing.T) {
 	})
 	cfg.Whitelist = []netip.Prefix{netip.MustParsePrefix("203.0.113.42/32")}
 
-	assert.Equal(t, 1, runBouncer(t, cfg, 250*time.Millisecond))
+	assert.Equal(t, 1, runBouncer(t, cfg))
 }
 
 // The bouncer was stopped for weeks. The queued report is too old to send, but
@@ -531,7 +531,7 @@ func TestRun_OverdueRetryIsDroppedAtStartup(t *testing.T) {
 				require.NoError(t, s.RetryEnqueue(rec, time.Now().Add(-40*24*time.Hour)))
 				require.NoError(t, s.MarkDecisionsHandled(map[string]time.Time{key: time.Now().Add(time.Hour)}))
 			})
-			assert.Equal(t, tt.reports, runBouncer(t, cfg, 250*time.Millisecond))
+			assert.Equal(t, tt.reports, runBouncer(t, cfg))
 		})
 	}
 }
@@ -566,7 +566,7 @@ func TestRun_RetriesAfterMidnightStayWithinDailyLimit(t *testing.T) {
 	}))
 	require.NoError(t, db.Close())
 
-	assert.Equal(t, 1, runBouncer(t, cfg, 300*time.Millisecond))
+	assert.Equal(t, 1, runBouncer(t, cfg))
 	seedStore(t, cfg, func(s *storage.BoltStore) {
 		assert.Equal(t, 1, s.QuotaCount())
 		assert.GreaterOrEqual(t, retryCount(t, s), 4, "the other retries wait for the next day")

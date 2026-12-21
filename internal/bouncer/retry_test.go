@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
+
 	"github.com/developingchet/cs-abuseipdb-bouncer/internal/config"
 	"github.com/developingchet/cs-abuseipdb-bouncer/internal/decision"
 	"github.com/developingchet/cs-abuseipdb-bouncer/internal/sink"
@@ -142,11 +144,16 @@ func TestRunRetryWorker_TickerFires(t *testing.T) {
 		close(workerDone)
 	}()
 
-	// Wait long enough for at least one ticker interval.
-	time.Sleep(60 * time.Millisecond)
+	// The first entry can be sent by the flush at startup, the second only by
+	// the ticker.
+	assert.Eventually(t, func() bool { return cs.count() == 1 }, waitLimit, 5*time.Millisecond)
+	if err := store.RetryEnqueue(storage.RetryRecord{IP: "203.0.113.43", Attempts: 1}, past); err != nil {
+		t.Fatalf("RetryEnqueue: %v", err)
+	}
+	assert.Eventually(t, func() bool { return cs.count() == 2 }, waitLimit, 5*time.Millisecond)
 	cancel()
-	b.pool.stop()
 	<-workerDone
+	b.pool.stop()
 }
 
 func TestRunRetryWorker_DrainOnStartup(t *testing.T) {
@@ -170,11 +177,10 @@ func TestRunRetryWorker_DrainOnStartup(t *testing.T) {
 		close(workerDone)
 	}()
 
-	// Give the startup drain a moment to execute.
-	time.Sleep(50 * time.Millisecond)
+	// The worker flushes the queue before it looks at the context.
 	cancel()
-	b.pool.stop()
 	<-workerDone
+	b.pool.stop()
 
 	if got := cs.count(); got != 1 {
 		t.Errorf("expected 1 report from startup drain, got %d", got)

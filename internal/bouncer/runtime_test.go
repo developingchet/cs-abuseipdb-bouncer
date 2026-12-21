@@ -150,7 +150,7 @@ func TestRun_RecordsLAPIPullForHealth(t *testing.T) {
 	require.Eventually(t, func() bool {
 		_, err := b.health.ready()
 		return err == nil
-	}, 3*time.Second, 20*time.Millisecond)
+	}, waitLimit, 20*time.Millisecond)
 	cancel()
 	require.NoError(t, <-errCh)
 }
@@ -174,7 +174,7 @@ func TestRun_DueRetriesAtStartupAreDelivered(t *testing.T) {
 	errCh := make(chan error, 1)
 	go func() { errCh <- b.Run(ctx) }()
 
-	require.Eventually(t, func() bool { return rs.Count() == 1 }, 3*time.Second, 20*time.Millisecond)
+	require.Eventually(t, func() bool { return rs.Count() == 1 }, waitLimit, 20*time.Millisecond)
 	cancel()
 	require.NoError(t, <-errCh)
 }
@@ -263,7 +263,7 @@ func TestRun_HappyPathReportsDecision(t *testing.T) {
 	defer lapi.Close()
 
 	cfg := baseRunConfig(t, lapi.URL)
-	cfg.LAPITimeout = 250 * time.Millisecond
+	cfg.LAPITimeout = 5 * time.Second
 	rs := &recordingSink{}
 	b, err := New(cfg, []sink.Sink{rs})
 	require.NoError(t, err)
@@ -273,13 +273,13 @@ func TestRun_HappyPathReportsDecision(t *testing.T) {
 	errCh := make(chan error, 1)
 	go func() { errCh <- b.Run(ctx) }()
 
-	require.Eventually(t, func() bool { return rs.Count() == 1 }, 3*time.Second, 20*time.Millisecond)
+	require.Eventually(t, func() bool { return rs.Count() == 1 }, waitLimit, 20*time.Millisecond)
 	cancel()
 	require.NoError(t, <-errCh)
 
 	gotUA, _ := lastUA.Load().(string)
 	assert.Equal(t, "cs-abuseipdb-bouncer/vtest", gotUA)
-	assert.Equal(t, 250*time.Millisecond, b.stream.APIClient.GetClient().Timeout)
+	assert.Equal(t, 5*time.Second, b.stream.APIClient.GetClient().Timeout)
 	assert.Equal(t, 1, rs.Count())
 }
 
@@ -362,11 +362,11 @@ func TestRun_NilStreamDataBranch(t *testing.T) {
 	go func() { errCh <- b.Run(ctx) }()
 
 	// Inject an explicit nil payload into the stream channel to cover the guard.
-	require.Eventually(t, func() bool { return streamCalls.Load() > 0 }, time.Second, 10*time.Millisecond)
+	require.Eventually(t, func() bool { return streamCalls.Load() > 0 }, waitLimit, 10*time.Millisecond)
 	require.NotNil(t, b.stream.Stream)
 	select {
 	case b.stream.Stream <- nil:
-	case <-time.After(time.Second):
+	case <-time.After(waitLimit):
 		t.Fatal("timed out injecting nil stream payload")
 	}
 
@@ -423,7 +423,7 @@ func TestRun_PushesUsageMetrics(t *testing.T) {
 	errCh := make(chan error, 1)
 	go func() { errCh <- b.Run(ctx) }()
 
-	require.Eventually(t, func() bool { return usageCalls.Load() > 0 }, 3*time.Second, 20*time.Millisecond)
+	require.Eventually(t, func() bool { return usageCalls.Load() > 0 }, waitLimit, 20*time.Millisecond)
 	cancel()
 	require.NoError(t, <-errCh)
 	assert.GreaterOrEqual(t, rs.Count(), 1)
@@ -474,8 +474,8 @@ func TestRun_UsageMetricsPushError_DoesNotCrash(t *testing.T) {
 	errCh := make(chan error, 1)
 	go func() { errCh <- b.Run(ctx) }()
 
-	require.Eventually(t, func() bool { return rs.Count() == 1 }, 2*time.Second, 20*time.Millisecond)
-	require.Eventually(t, func() bool { return usageCalls.Load() > 0 }, 2*time.Second, 20*time.Millisecond)
+	require.Eventually(t, func() bool { return rs.Count() == 1 }, waitLimit, 20*time.Millisecond)
+	require.Eventually(t, func() bool { return usageCalls.Load() > 0 }, waitLimit, 20*time.Millisecond)
 
 	cancel()
 	require.NoError(t, <-errCh)
