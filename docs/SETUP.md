@@ -337,13 +337,23 @@ No other changes are needed -- the container includes standard CA certificates f
 
 ### Example 2: Self-Signed Certificate
 
-If your LAPI uses a self-signed certificate:
+If your LAPI uses a self-signed certificate or one from a private CA, give the bouncer that certificate or the CA bundle (PEM). This works with an API key as well as with mTLS:
 
 ```bash
 # .env
 CROWDSEC_LAPI_URL=https://crowdsec.local:8443
-TLS_SKIP_VERIFY=true
+CROWDSEC_LAPI_TLS_CA_CERT_PATH=/etc/crowdsec/ca.crt
 ```
+
+Mount the file in `docker-compose.yml`, readable by UID 65532:
+
+```yaml
+    volumes:
+      - bouncer-state:/data
+      - ./ca.crt:/etc/crowdsec/ca.crt:ro
+```
+
+The certificate must name the host in `CROWDSEC_LAPI_URL`. If you cannot get one that does, `TLS_SKIP_VERIFY=true` turns verification off. Use it only on a trusted private network: anyone on the path can then read the API key and change the decisions.
 
 ### Example 3: Remote LAPI on a Different Host
 

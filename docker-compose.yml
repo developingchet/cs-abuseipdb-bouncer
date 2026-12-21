@@ -74,7 +74,8 @@ services:
       # Log format: json (structured, for SIEM) or text (human-readable)
       - LOG_FORMAT=${LOG_FORMAT:-json}
 
-      # Set to true only if your CrowdSec LAPI uses a self-signed certificate.
+      # Turns off verification of the LAPI certificate. For a self-signed one,
+      # set CROWDSEC_LAPI_TLS_CA_CERT_PATH instead.
       - TLS_SKIP_VERIFY=${TLS_SKIP_VERIFY:-false}
 
       # Proxy for the AbuseIPDB requests, if the host has no direct internet

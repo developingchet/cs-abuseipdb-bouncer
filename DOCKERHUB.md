@@ -86,7 +86,7 @@ Get your LAPI key: `docker exec crowdsec cscli bouncers add abuseipdb-bouncer`
 | `HTTPS_PROXY`, `NO_PROXY` | _(none)_ | Standard proxy variables for the AbuseIPDB requests, for hosts without direct internet access. |
 | `LOG_LEVEL` | `info` | `trace`, `debug`, `info`, `warn`, or `error`. |
 | `LOG_FORMAT` | `json` | `json` (structured, for SIEM) or `text` (human-readable). |
-| `TLS_SKIP_VERIFY` | `false` | Skip TLS verification — only for self-signed LAPI certificates. |
+| `TLS_SKIP_VERIFY` | `false` | Skip verification of the LAPI certificate. For a self-signed certificate, set `CROWDSEC_LAPI_TLS_CA_CERT_PATH` instead; it also works with an API key. |
 | `WORKER_COUNT` | `4` | Number of goroutines that concurrently send reports to AbuseIPDB (range: 1–64). |
 | `WORKER_BUFFER` | `256` | Size of the in-memory job queue between the event loop and workers (range: 1–10000). |
 | `JANITOR_INTERVAL` | `5m` | How often the background janitor prunes expired cooldowns, ended decisions and stale retry entries and refreshes the DB size, retry-queue and quota gauges (minimum: 30s). |

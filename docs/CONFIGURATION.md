@@ -35,7 +35,7 @@ All configuration is via environment variables (or an optional YAML file set by 
 
 URL of the CrowdSec Local API. Use the Docker service name when CrowdSec is on the same Docker network; use a hostname or IP for a remote LAPI.
 
-TLS is supported natively. For self-signed certificates, also set `TLS_SKIP_VERIFY=true`.
+TLS is supported natively. For a self-signed certificate or a private CA, set `CROWDSEC_LAPI_TLS_CA_CERT_PATH` to the certificate or CA bundle, which keeps verification on. It works with an API key as well as with mTLS.
 
 #### LAPI Authentication (API Key OR mTLS)
 
@@ -49,8 +49,8 @@ The bouncer supports two mutually exclusive authentication modes for LAPI connec
 | `CROWDSEC_LAPI_KEY_FILE` | No | _(unset)_ | File-based alternative to `CROWDSEC_LAPI_KEY`; ignored when direct key is set. |
 | `CROWDSEC_LAPI_TLS_CERT_PATH` | Yes (mTLS mode) | _(unset)_ | Client certificate path for mTLS auth to LAPI. |
 | `CROWDSEC_LAPI_TLS_KEY_PATH` | Yes (mTLS mode) | _(unset)_ | Client private key path for mTLS auth to LAPI. |
-| `CROWDSEC_LAPI_TLS_CA_CERT_PATH` | No | _(unset)_ | Optional custom CA bundle path for validating the LAPI server certificate. |
-| `TLS_SKIP_VERIFY` | No | `false` | Disables TLS certificate verification. Security-sensitive; use only for controlled/self-signed environments. |
+| `CROWDSEC_LAPI_TLS_CA_CERT_PATH` | No | _(unset)_ | Path of a custom CA bundle, or of a self-signed certificate, for validating the LAPI server certificate. Works in both modes. |
+| `TLS_SKIP_VERIFY` | No | `false` | Disables TLS certificate verification. Security-sensitive; for a self-signed certificate, prefer `CROWDSEC_LAPI_TLS_CA_CERT_PATH`. |
 
 Validation rules:
 - Configure exactly one LAPI auth mode: API key **or** mTLS.
@@ -368,7 +368,7 @@ Log lines from the CrowdSec client library (LAPI connection and poll errors) are
 **Type:** Boolean
 **Default:** `false`
 
-When `true`, the bouncer skips TLS certificate verification when connecting to the LAPI. Required only when the LAPI uses a self-signed certificate not present in the container's CA bundle.
+When `true`, the bouncer skips TLS certificate verification when connecting to the LAPI. For a self-signed certificate, set `CROWDSEC_LAPI_TLS_CA_CERT_PATH` instead. Use this setting only when that is not possible, for example when the certificate does not name the host in `CROWDSEC_LAPI_URL`.
 
 Do not enable this in production unless your LAPI is on a trusted private network. Enabling it removes protection against man-in-the-middle attacks on the LAPI connection.
 

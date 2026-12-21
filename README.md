@@ -166,6 +166,8 @@ CROWDSEC_LAPI_KEY=<from cscli bouncers add>
 # LAPI auth mode B (mTLS)
 # CROWDSEC_LAPI_TLS_CERT_PATH=/etc/crowdsec/client.crt
 # CROWDSEC_LAPI_TLS_KEY_PATH=/etc/crowdsec/client.key
+
+# Self-signed LAPI certificate or private CA (either mode)
 # CROWDSEC_LAPI_TLS_CA_CERT_PATH=/etc/crowdsec/ca.crt
 ```
 
@@ -180,7 +182,7 @@ COOLDOWN_DURATION=15m         # Per-IP cooldown window
 POLL_INTERVAL=10s             # LAPI polling frequency (min 2s; the bundled docker-compose.yml sets 30s)
 LOG_LEVEL=info                # trace, debug, info, warn, error
 LOG_FORMAT=json               # json or text
-TLS_SKIP_VERIFY=false         # Skip TLS verification (self-signed certs)
+TLS_SKIP_VERIFY=false         # Skip LAPI certificate checks (prefer CROWDSEC_LAPI_TLS_CA_CERT_PATH)
 DATA_DIR=/data                # Directory for state.db (mount a named volume here)
 METRICS_ADDR=127.0.0.1:9090   # Address for /metrics, /healthz, /readyz (empty = disabled; the Docker image uses :9090)
 USAGE_METRICS_ENABLED=true    # Enable periodic LAPI /usage-metrics push

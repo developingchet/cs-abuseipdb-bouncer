@@ -250,8 +250,8 @@ A 429 whose detail says *"You can only report the same IP address … once in 15
 
 **Fix:**
 - Wait for the quota to reset. AbuseIPDB resets quotas at 00:00 UTC.
-- The bouncer's local `ABUSEIPDB_DAILY_LIMIT` counter prevents most 429 responses by refusing to send reports once the local limit is reached. If you see a 429, the local counter may be lower than the actual AbuseIPDB limit, or the quota was consumed by other means (manual API calls, other tools).
-- Lower `ABUSEIPDB_DAILY_LIMIT` to match your actual quota, or upgrade your AbuseIPDB subscription.
+- The bouncer's local `ABUSEIPDB_DAILY_LIMIT` counter prevents most 429 responses by refusing to send reports once the local limit is reached. If you see a 429, `ABUSEIPDB_DAILY_LIMIT` is higher than the actual limit of your account, or part of the quota was used by other means (manual API calls, other tools).
+- Lower `ABUSEIPDB_DAILY_LIMIT` to what the bouncer may actually use, or upgrade your AbuseIPDB subscription.
 
 ---
 
