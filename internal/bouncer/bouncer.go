@@ -145,8 +145,17 @@ func buildPreQueueFilters(cfg *config.Config) []decision.Filter {
 	if len(cfg.Whitelist) > 0 {
 		filters = append(filters, decision.WhitelistFilter(cfg.Whitelist))
 	}
-	filters = append(filters, decision.MinDurationFilter(cfg.MinDuration))
+	filters = append(filters, decision.MinDurationFilter(cfg.MinDuration, maxDeliveryDelay(cfg)))
 	return filters
+}
+
+// maxDeliveryDelay returns how much of its length a decision can lose before
+// the bouncer receives it: it waits for the next poll, and the LAPI may take
+// the whole request timeout to answer. The result never exceeds half of
+// ABUSEIPDB_MIN_DURATION, so a long poll interval does not switch a short
+// minimum off.
+func maxDeliveryDelay(cfg *config.Config) time.Duration {
+	return min(cfg.PollInterval+cfg.LAPITimeout, cfg.MinDuration/2)
 }
 
 // decisionTypesLabel formats the reported decision types for the startup log;

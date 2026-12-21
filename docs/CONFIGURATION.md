@@ -126,10 +126,14 @@ Plain integer seconds are accepted only in the environment variable. In a `CONFI
 
 Skip decisions shorter than this duration. The decision's `duration` field is parsed and compared before enqueueing.
 
+CrowdSec's LAPI sends the time a decision has left, not its original length, so a 4-hour ban already reads `3h59m50s` when the next poll picks it up. To keep bans of exactly the configured length, a decision passes when it is short of the minimum by at most `POLL_INTERVAL` + `LAPI_TIMEOUT` (20 seconds with the defaults, 40 seconds with the bundled `docker-compose.yml`), and never by more than half of the minimum. Choose a value between the ban lengths you want to skip and those you want to report: `10m`, not `5m`, skips 5-minute bans.
+
+A decision that arrives later than that, for example after the bouncer or the LAPI was down for a while, is still judged by the time it has left. A ban that was long enough when it was issued can then be skipped.
+
 | Value | Effect |
 |-------|--------|
 | `0` | Disabled — report all decisions regardless of duration |
-| `300` or `5m` | Skip bans shorter than 5 minutes (typical test decisions) |
+| `600` or `10m` | Skip bans shorter than 10 minutes, such as 5-minute test bans |
 | `3600` or `1h` | Report only bans of 1 hour or longer |
 | `86400` or `24h` | Report only bans of 24 hours or longer |
 

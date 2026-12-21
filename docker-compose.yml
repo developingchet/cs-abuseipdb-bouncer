@@ -44,7 +44,7 @@ services:
       - ABUSEIPDB_PRECHECK=${ABUSEIPDB_PRECHECK:-false}
 
       # Skip decisions shorter than this many seconds (0 = disabled).
-      # Set to 300 to ignore test/simulation decisions (5-minute bans).
+      # Set to 600 to ignore test/simulation decisions (5-minute bans).
       - ABUSEIPDB_MIN_DURATION=${ABUSEIPDB_MIN_DURATION:-0}
 
       # Per-IP cooldown matching AbuseIPDB's 15-minute deduplication window.

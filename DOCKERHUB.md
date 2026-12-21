@@ -77,7 +77,7 @@ Get your LAPI key: `docker exec crowdsec cscli bouncers add abuseipdb-bouncer`
 | `CONFIG_FILE` | _(none)_ | Optional path to a YAML config file (alternative / supplement to env vars). |
 | `ABUSEIPDB_DAILY_LIMIT` | `1000` | Daily report quota (free=1000, webmaster=3000, premium=50000). |
 | `ABUSEIPDB_PRECHECK` | `false` | Pre-check each IP with `/check` before reporting (skips whitelisted IPs and returns their daily quota unit; the cooldown still applies). Uses one call from the separate `/check` daily quota per decision. |
-| `ABUSEIPDB_MIN_DURATION` | `0` | Skip shorter decisions: whole seconds or a duration (`300` or `5m` ignores 5-minute test bans). |
+| `ABUSEIPDB_MIN_DURATION` | `0` | Skip shorter decisions: whole seconds or a duration (`600` or `10m` ignores 5-minute test bans). |
 | `IP_WHITELIST` | _(none)_ | Comma-separated IPs/CIDRs to skip reporting (e.g. `203.0.113.0/24,2001:db8::/32`). |
 | `REPORT_DECISION_TYPES` | _(all)_ | Comma-separated decision types to report, e.g. `ban` or `ban,captcha`. Other types are skipped (`filter="decision_type"`). Empty or `*` reports every type. |
 | `COOLDOWN_DURATION` | `15m` | Per-IP cooldown matching AbuseIPDB's deduplication window. |

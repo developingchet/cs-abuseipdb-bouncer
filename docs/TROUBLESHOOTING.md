@@ -163,7 +163,7 @@ Look for `"message":"decision filtered (pre-queue)"` and `"decision filtered (co
 | `decision_type` | Decision type (`captcha`, `throttle`…) is not listed in `REPORT_DECISION_TYPES` | Expected -- add the type to `REPORT_DECISION_TYPES`, or unset it, to report it |
 | `whitelist` | IP is in `IP_WHITELIST` | Expected — trusted range you configured |
 | `abuseipdb_whitelisted` | AbuseIPDB's `/check` lists the IP as whitelisted (`ABUSEIPDB_PRECHECK=true`) | Expected — the report is not sent |
-| `min_duration` | Decision duration is below ABUSEIPDB_MIN_DURATION | Lower or disable ABUSEIPDB_MIN_DURATION |
+| `min_duration` | The time the decision has left is below ABUSEIPDB_MIN_DURATION | Lower or disable ABUSEIPDB_MIN_DURATION; see [how the length is judged](CONFIGURATION.md#abuseipdb_min_duration) |
 | `quota` | Daily limit reached | Wait for UTC midnight reset or increase ABUSEIPDB_DAILY_LIMIT |
 | `cooldown` | IP was reported within the cooldown window | Normal -- prevents duplicate reports |
 | `duplicate` | AbuseIPDB rejected a repeat report within its 15-minute window | Normal; keep `COOLDOWN_DURATION` ≥ 15m to avoid the wasted call |

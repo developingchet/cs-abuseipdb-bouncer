@@ -295,6 +295,39 @@ func TestProcessDecision_NilPointers(t *testing.T) {
 	assert.Empty(t, fs.reports)
 }
 
+func TestBuildPreQueueFilters_MinDuration(t *testing.T) {
+	tests := []struct {
+		name      string
+		minimum   time.Duration
+		poll      time.Duration
+		remaining string
+		reported  bool
+	}{
+		{"just issued", 4 * time.Hour, 10 * time.Second, "4h0m0s", true},
+		{"delivered by the next poll", 4 * time.Hour, 10 * time.Second, "3h59m45s", true},
+		{"longest accepted delay", 4 * time.Hour, 10 * time.Second, "3h59m40s", true},
+		{"shorter than the minimum", 4 * time.Hour, 10 * time.Second, "3h59m39s", false},
+		{"longer poll interval", 4 * time.Hour, time.Minute, "3h58m50s", true},
+		{"delay capped at half the minimum", time.Minute, 5 * time.Minute, "30s", true},
+		{"below half the minimum", time.Minute, 5 * time.Minute, "29s", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := &config.Config{MinDuration: tt.minimum, PollInterval: tt.poll, LAPITimeout: 10 * time.Second}
+			reason := decision.Pipeline(buildPreQueueFilters(cfg), &decision.Decision{
+				Action: "add", Origin: "crowdsec", Scenario: "crowdsecurity/ssh-bf",
+				Scope: "Ip", Type: "ban", Value: "203.0.113.42", Duration: tt.remaining,
+			})
+			if tt.reported {
+				assert.Nil(t, reason)
+				return
+			}
+			require.NotNil(t, reason)
+			assert.Equal(t, "min_duration", reason.Filter)
+		})
+	}
+}
+
 func TestBuildPreQueueFilters_Whitelist(t *testing.T) {
 	validDec := func(ip string) *decision.Decision {
 		return &decision.Decision{

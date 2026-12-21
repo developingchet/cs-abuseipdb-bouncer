@@ -153,14 +153,18 @@ func PrivateIPReject() Filter {
 
 // MinDurationFilter rejects decisions shorter than the specified minimum duration.
 // A minimum of zero disables the filter.
-func MinDurationFilter(minimum time.Duration) Filter {
+//
+// The LAPI sends the time a decision has left, not its original length, so a
+// decision is always a little shorter by the time it is delivered. One that is
+// short of the minimum by no more than deliveryDelay passes.
+func MinDurationFilter(minimum, deliveryDelay time.Duration) Filter {
 	return func(d *Decision) *SkipReason {
 		if minimum <= 0 {
 			return nil
 		}
 		dur := ParseGoDuration(d.Duration)
-		if dur < minimum {
-			return &SkipReason{"min_duration", fmt.Sprintf("duration=%s (%v) below minimum %v", d.Duration, dur, minimum)}
+		if dur < minimum-deliveryDelay {
+			return &SkipReason{"min_duration", fmt.Sprintf("remaining duration=%s (%v) below minimum %v (delivery delay allowed: %v)", d.Duration, dur, minimum, deliveryDelay)}
 		}
 		return nil
 	}

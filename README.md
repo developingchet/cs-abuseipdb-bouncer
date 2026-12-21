@@ -228,7 +228,7 @@ These decisions are intentionally never reported:
 - **Malformed IP values** - Anything other than a bare address or a `/32` / `/128` prefix, including wider networks and zoned IPv6 addresses (skip reason `invalid_ip`)
 - **Unselected decision types** - Types not listed in `REPORT_DECISION_TYPES`, when it is set; for example captcha and throttle decisions with `REPORT_DECISION_TYPES=ban` (skip reason `decision_type`)
 - **Whitelisted IPs** - Addresses matching `IP_WHITELIST`, when it is set (skip reason `whitelist`)
-- **Short decisions** - Bans shorter than `ABUSEIPDB_MIN_DURATION`, when it is set (skip reason `min_duration`)
+- **Short decisions** - Bans shorter than `ABUSEIPDB_MIN_DURATION`, when it is set (skip reason `min_duration`), judged by the time the ban has left when it is received
 - **AbuseIPDB-whitelisted IPs** - With `ABUSEIPDB_PRECHECK` on, addresses AbuseIPDB lists as whitelisted (skip reason `abuseipdb_whitelisted`)
 - **IPs within the cooldown window** - Already reported within `COOLDOWN_DURATION` (default 15 minutes)
 - **Decisions exceeding the daily quota** - Once the limit is reached, no further reports are sent that UTC day

@@ -115,7 +115,7 @@ Optional configuration (uncomment and adjust as needed):
 ```bash
 # ABUSEIPDB_DAILY_LIMIT=1000    # Match your subscription tier
 # ABUSEIPDB_PRECHECK=false      # Enable to skip whitelisted IPs
-# ABUSEIPDB_MIN_DURATION=0      # Set to 300 to skip test decisions
+# ABUSEIPDB_MIN_DURATION=0      # Set to 600 to skip 5-minute test bans
 # REPORT_DECISION_TYPES=        # Set to ban to report bans only (empty = all types)
 # COOLDOWN_DURATION=15m         # Per-IP cooldown window
 # LOG_LEVEL=info                # debug for verbose output
