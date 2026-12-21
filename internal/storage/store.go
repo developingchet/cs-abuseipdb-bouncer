@@ -39,14 +39,15 @@ type Store interface {
 	// cooldown for ip is set and one quota unit is consumed.
 	Admit(ip string) (Admission, error)
 
-	// DecisionHandled reports whether MarkDecisionHandled was called for the
+	// DecisionHandled reports whether MarkDecisionsHandled was called for the
 	// decision identified by key.
 	DecisionHandled(key string) bool
 
-	// MarkDecisionHandled remembers until endsAt that the decision identified
-	// by key needs no further report, so that the full decision list the LAPI
-	// sends after a restart does not report it again.
-	MarkDecisionHandled(key string, endsAt time.Time) error
+	// MarkDecisionsHandled remembers that the decisions in endsAt, a map from
+	// decision key to end time, need no further report, so that the full
+	// decision list the LAPI sends after a restart does not report them again.
+	// Each is remembered until it ends. Either all are recorded or none.
+	MarkDecisionsHandled(endsAt map[string]time.Time) error
 
 	// DecisionPrune forgets handled decisions that have ended. When more than
 	// maxHandledDecisions remain, the ones that end first are forgotten too.
@@ -68,8 +69,8 @@ type Store interface {
 	RetryDelete(ip string) error
 
 	// RetryDrop removes an entry that was not delivered, identified by its IP
-	// or BucketKey, and forgets that its decision was handled, so that the
-	// decision is reported after a restart if it is still active then.
+	// or BucketKey, and forgets that its decisions were handled, so that they
+	// are reported after a restart if they are still active then.
 	RetryDrop(ip string) error
 
 	// RetryCount returns the total number of entries in the retry queue.
@@ -121,26 +122,26 @@ func excessDecisions(handled []handledDecision) []handledDecision {
 }
 
 // RetryRecord is a single entry of the retry queue. Type, ChargedOn and
-// DecisionKey are empty in entries queued by versions that did not store them.
+// DecisionKeys are empty in entries queued by versions that did not store them.
 type RetryRecord struct {
-	BucketKey   string // sanitized key the entry is stored under
-	IP          string // original unsanitized IP for the HTTP call
-	Scenario    string
-	Type        string // decision type (ban, captcha, ...)
-	Attempts    int    // delivery attempts already made, so callers can cap them
-	ChargedOn   string // QuotaDate of the day whose quota paid for the report
-	DecisionKey string // key passed to MarkDecisionHandled
+	BucketKey    string // sanitized key the entry is stored under
+	IP           string // original unsanitized IP for the HTTP call
+	Scenario     string
+	Type         string   // decision type (ban, captcha, ...)
+	Attempts     int      // delivery attempts already made, so callers can cap them
+	ChargedOn    string   // QuotaDate of the day whose quota paid for the report
+	DecisionKeys []string // keys, passed to MarkDecisionsHandled, of the decisions the report covers
 }
 
 func (r RetryRecord) entry(retryAfter time.Time) retryEntry {
 	return retryEntry{
-		IP:          r.IP,
-		Scenario:    r.Scenario,
-		Type:        r.Type,
-		RetryAfter:  retryAfter.Unix(),
-		Attempts:    r.Attempts,
-		ChargedOn:   r.ChargedOn,
-		DecisionKey: r.DecisionKey,
+		IP:           r.IP,
+		Scenario:     r.Scenario,
+		Type:         r.Type,
+		RetryAfter:   retryAfter.Unix(),
+		Attempts:     r.Attempts,
+		ChargedOn:    r.ChargedOn,
+		DecisionKeys: r.DecisionKeys,
 	}
 }
 

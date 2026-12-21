@@ -165,7 +165,7 @@ Look for `"message":"decision filtered (pre-queue)"` and `"decision filtered (co
 | `abuseipdb_whitelisted` | AbuseIPDB's `/check` lists the IP as whitelisted (`ABUSEIPDB_PRECHECK=true`) | Expected — the report is not sent |
 | `min_duration` | The time the decision has left is below ABUSEIPDB_MIN_DURATION | Lower or disable ABUSEIPDB_MIN_DURATION; see [how the length is judged](CONFIGURATION.md#abuseipdb_min_duration) |
 | `quota` | Daily limit reached | Wait for UTC midnight reset or increase ABUSEIPDB_DAILY_LIMIT |
-| `cooldown` | IP was reported within the cooldown window | Normal -- prevents duplicate reports |
+| `cooldown` | IP was reported within the cooldown window, or the report for another decision of the same poll covers this one | Normal -- prevents duplicate reports |
 | `already_handled` | The decision was reported, or settled in another way, before a restart | Normal -- the LAPI sends every active decision again when the bouncer starts |
 | `duplicate` | AbuseIPDB rejected a repeat report within its 15-minute window | Normal; keep `COOLDOWN_DURATION` ≥ 15m to avoid the wasted call |
 | `rejected` | AbuseIPDB returned 422 (invalid parameters) | Check the `detail` in the error log line |

@@ -413,7 +413,7 @@ Increasing this value helps during high-frequency ban waves (e.g. a DDoS generat
 **Default:** `256`
 **Range:** 1–10000
 
-Size of the in-memory job queue between the event loop and the worker pool. If new decisions arrive faster than workers can dispatch them, the queue absorbs the burst. When the queue is full, excess decisions are dropped immediately and counted in the `cs_abuseipdb_decisions_skipped_total{filter="buffer_full"}` metric. A due retry that finds the queue full stays in the retry queue and is submitted at a later check (see `RETRY_CHECK_INTERVAL`).
+Size of the in-memory job queue between the event loop and the worker pool. If new decisions arrive faster than workers can dispatch them, the queue absorbs the burst. All decisions one poll brings for the same IP share one slot. When the queue is full, excess decisions are dropped immediately and counted in the `cs_abuseipdb_decisions_skipped_total{filter="buffer_full"}` metric. A due retry that finds the queue full stays in the retry queue and is submitted at a later check (see `RETRY_CHECK_INTERVAL`).
 
 Increase this value if you observe frequent `buffer_full` drops during burst traffic and cannot increase `WORKER_COUNT` further (e.g. due to AbuseIPDB rate limits).
 

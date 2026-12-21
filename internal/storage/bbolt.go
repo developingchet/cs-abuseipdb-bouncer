@@ -39,24 +39,24 @@ type quotaRecord struct {
 
 // retryEntry is the JSON shape stored in the retry bucket.
 type retryEntry struct {
-	IP          string `json:"ip"` // original IP (may differ from key due to sanitization)
-	Scenario    string `json:"scenario"`
-	Type        string `json:"type,omitempty"`
-	RetryAfter  int64  `json:"retry_after"` // Unix timestamp
-	Attempts    int    `json:"attempts"`
-	ChargedOn   string `json:"charged_on,omitempty"`
-	DecisionKey string `json:"decision,omitempty"`
+	IP           string   `json:"ip"` // original IP (may differ from key due to sanitization)
+	Scenario     string   `json:"scenario"`
+	Type         string   `json:"type,omitempty"`
+	RetryAfter   int64    `json:"retry_after"` // Unix timestamp
+	Attempts     int      `json:"attempts"`
+	ChargedOn    string   `json:"charged_on,omitempty"`
+	DecisionKeys []string `json:"decisions,omitempty"`
 }
 
 func (e retryEntry) record(bucketKey string) RetryRecord {
 	return RetryRecord{
-		BucketKey:   bucketKey,
-		IP:          e.IP,
-		Scenario:    e.Scenario,
-		Type:        e.Type,
-		Attempts:    e.Attempts,
-		ChargedOn:   e.ChargedOn,
-		DecisionKey: e.DecisionKey,
+		BucketKey:    bucketKey,
+		IP:           e.IP,
+		Scenario:     e.Scenario,
+		Type:         e.Type,
+		Attempts:     e.Attempts,
+		ChargedOn:    e.ChargedOn,
+		DecisionKeys: e.DecisionKeys,
 	}
 }
 
@@ -333,11 +333,17 @@ func (s *BoltStore) DecisionHandled(key string) bool {
 	return handled
 }
 
-func (s *BoltStore) MarkDecisionHandled(key string, endsAt time.Time) error {
-	val := make([]byte, 8)
-	binary.BigEndian.PutUint64(val, uint64(endsAt.Unix()))
+func (s *BoltStore) MarkDecisionsHandled(endsAt map[string]time.Time) error {
 	return s.db.Update(func(tx *bolt.Tx) error {
-		return tx.Bucket(bucketHandled).Put([]byte(key), val)
+		b := tx.Bucket(bucketHandled)
+		for key, end := range endsAt {
+			val := make([]byte, 8)
+			binary.BigEndian.PutUint64(val, uint64(end.Unix()))
+			if err := b.Put([]byte(key), val); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 
@@ -437,14 +443,16 @@ func (s *BoltStore) RetryDrop(ip string) error {
 	})
 }
 
-// dropRetryEntry removes the retry entry under key and the record that its
-// decision was handled.
+// dropRetryEntry removes the retry entry under key and the records that its
+// decisions were handled.
 func dropRetryEntry(tx *bolt.Tx, key []byte) error {
 	b := tx.Bucket(bucketRetry)
 	var e retryEntry
-	if err := json.Unmarshal(b.Get(key), &e); err == nil && e.DecisionKey != "" {
-		if err := deleteBucketKeyFn(tx.Bucket(bucketHandled), []byte(e.DecisionKey)); err != nil {
-			return err
+	if err := json.Unmarshal(b.Get(key), &e); err == nil {
+		for _, decisionKey := range e.DecisionKeys {
+			if err := deleteBucketKeyFn(tx.Bucket(bucketHandled), []byte(decisionKey)); err != nil {
+				return err
+			}
 		}
 	}
 	return deleteBucketKeyFn(b, key)

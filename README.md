@@ -233,7 +233,7 @@ These decisions are intentionally never reported:
 - **Short decisions** - Bans shorter than `ABUSEIPDB_MIN_DURATION`, when it is set (skip reason `min_duration`), judged by the time the ban has left when it is received
 - **AbuseIPDB-whitelisted IPs** - With `ABUSEIPDB_PRECHECK` on, addresses AbuseIPDB lists as whitelisted (skip reason `abuseipdb_whitelisted`)
 - **Decisions already handled** - Reported, or settled in another way, before a restart; the LAPI sends every active decision again when the bouncer starts (skip reason `already_handled`)
-- **IPs within the cooldown window** - Already reported within `COOLDOWN_DURATION` (default 15 minutes)
+- **IPs within the cooldown window** - Already reported within `COOLDOWN_DURATION` (default 15 minutes). When one poll brings several decisions for an IP, one report covers them all (see [Several Decisions for One Address](docs/DESIGN.md#several-decisions-for-one-address))
 - **Decisions exceeding the daily quota** - Once the limit is reached, no further reports are sent that UTC day
 
 ## Data Sent to AbuseIPDB
@@ -262,7 +262,7 @@ State is stored in a single `state.db` file (bbolt embedded database) inside `DA
 |---|---|---|
 | `quota` | `today` | JSON, for example `{"count":42,"date":"2026-02-17"}` |
 | `cooldown` | The IP address; IPv6 colons become underscores (`2001:db8::1` is stored as `2001_db8__1`) | Cooldown expiry as a big-endian int64 Unix timestamp |
-| `retry` | Same as `cooldown` | JSON, for example `{"ip":"203.0.113.42","scenario":"crowdsecurity/ssh-bf","type":"ban","retry_after":1739837130,"attempts":1,"charged_on":"2026-02-17","decision":"uuid:<uuid>"}` |
+| `retry` | Same as `cooldown` | JSON, for example `{"ip":"203.0.113.42","scenario":"crowdsecurity/ssh-bf","type":"ban","retry_after":1739837130,"attempts":1,"charged_on":"2026-02-17","decisions":["uuid:<uuid>"]}` |
 | `handled` | Decision UUID (`uuid:<uuid>`), or ID and IP (`id:<id>:<ip>`) from an LAPI that sends no UUID | Unix time the decision ends (8 bytes, big-endian) |
 
 Volume mount: `bouncer-state:/data`

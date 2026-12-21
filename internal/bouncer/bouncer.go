@@ -319,8 +319,13 @@ func (b *Bouncer) consumeStream(ctx context.Context, streamErr <-chan error) err
 	}
 }
 
-// handleStreamBatch filters new decisions and queues the survivors.
+// handleStreamBatch filters new decisions and queues the survivors, one job per
+// address: the cooldown allows a single report anyway, and repeats must not take
+// buffer slots from other addresses.
 func (b *Bouncer) handleStreamBatch(data *models.DecisionsStreamResponse) {
+	now := time.Now()
+	var jobs []workerJob
+	jobIndex := make(map[string]int) // address -> index in jobs
 	for _, d := range data.New {
 		if d == nil {
 			continue
@@ -339,7 +344,7 @@ func (b *Bouncer) handleStreamBatch(data *models.DecisionsStreamResponse) {
 			Value:    ptrStr(d.Value),
 			Duration: duration,
 			Type:     ptrStr(d.Type),
-			EndsAt:   time.Now().Add(decision.ParseGoDuration(duration)),
+			EndsAt:   now.Add(decision.ParseGoDuration(duration)),
 		}
 
 		metrics.DecisionsProcessed.Inc()
@@ -371,9 +376,19 @@ func (b *Bouncer) handleStreamBatch(data *models.DecisionsStreamResponse) {
 			continue
 		}
 
-		// Enqueue for concurrent processing.
-		if !b.pool.submit(workerJob{d: dec}) {
-			log.Warn().Str("ip", dec.Value).Msg("worker buffer full, decision dropped")
+		// The filters have replaced Value with the canonical address.
+		if i, ok := jobIndex[dec.Value]; ok {
+			jobs[i].add(dec)
+			continue
+		}
+		jobIndex[dec.Value] = len(jobs)
+		jobs = append(jobs, workerJob{d: dec})
+	}
+
+	// Enqueue for concurrent processing.
+	for _, job := range jobs {
+		if !b.pool.submit(job) {
+			log.Warn().Str("ip", job.d.Value).Msg("worker buffer full, decision dropped")
 		}
 	}
 
@@ -465,7 +480,7 @@ func (b *Bouncer) flushRetryQueue() {
 			b.dropFilteredRetry(e, reason)
 			continue
 		}
-		job := workerJob{d: d, isRetry: true, attempts: e.Attempts, chargedOn: e.ChargedOn, decisionKey: e.DecisionKey}
+		job := workerJob{d: d, isRetry: true, attempts: e.Attempts, chargedOn: e.ChargedOn, decisionKeys: e.DecisionKeys}
 		if !b.pool.submitRetry(job) {
 			log.Debug().Msg("retry worker: worker buffer full, the remaining retries wait for the next check")
 			return

@@ -45,11 +45,11 @@ func dueRetryJob(t *testing.T, store storage.Store, rec storage.RetryRecord) wor
 	t.Helper()
 	require.NoError(t, store.RetryEnqueue(rec, time.Now().Add(-time.Second)))
 	return workerJob{
-		d:           &decision.Decision{Value: rec.IP, Scenario: rec.Scenario, Type: rec.Type},
-		isRetry:     true,
-		attempts:    rec.Attempts,
-		chargedOn:   rec.ChargedOn,
-		decisionKey: rec.DecisionKey,
+		d:            &decision.Decision{Value: rec.IP, Scenario: rec.Scenario, Type: rec.Type},
+		isRetry:      true,
+		attempts:     rec.Attempts,
+		chargedOn:    rec.ChargedOn,
+		decisionKeys: rec.DecisionKeys,
 	}
 }
 
@@ -82,10 +82,10 @@ func TestProcessJob_RetryExhausted_Dropped(t *testing.T) {
 	p := newOutcomePool(store, &errSink{err: errors.New("503")})
 	before := testutil.ToFloat64(metrics.DecisionsSkipped.WithLabelValues("retry_exhausted"))
 
-	require.NoError(t, store.MarkDecisionHandled("uuid:7b1c", time.Now().Add(time.Hour)))
+	require.NoError(t, store.MarkDecisionsHandled(map[string]time.Time{"uuid:7b1c": time.Now().Add(time.Hour)}))
 
 	p.processJob(context.Background(), dueRetryJob(t, store, storage.RetryRecord{
-		IP: "203.0.113.12", Attempts: maxDeliveryAttempts - 1, DecisionKey: "uuid:7b1c",
+		IP: "203.0.113.12", Attempts: maxDeliveryAttempts - 1, DecisionKeys: []string{"uuid:7b1c"},
 	}))
 	assert.False(t, store.DecisionHandled("uuid:7b1c"), "an undelivered decision is reported after a restart")
 

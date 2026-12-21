@@ -193,7 +193,18 @@ Impossible-travel scenarios detect account compromise by correlating authenticat
 
 Community blocklist (CAPI) IPs are already globally aggregated by CrowdSec. Re-reporting them to AbuseIPDB is redundant and wastes daily quota. Only locally-detected decisions (`crowdsec` origin from scenario matching) and manual decisions (`cscli` origin) are eligible.
 
-An address can have both. By default the LAPI stream sends only the longest decision per address, whatever its origin, so a 4-hour ban from a local scenario would be hidden behind a blocklist entry that has several days left. The bouncer therefore requests the stream with `dedup=false` and applies the origin filter itself. go-cs-bouncer has no option for the parameter, so `fullStreamTransport` (`internal/bouncer/lapi.go`) adds it to the stream requests, and only to those. An LAPI that does not know the parameter ignores it, and local detections of listed addresses stay hidden there. When one address has several eligible decisions, the per-IP cooldown keeps them to one report per window.
+An address can have both. By default the LAPI stream sends only the longest decision per address, whatever its origin, so a 4-hour ban from a local scenario would be hidden behind a blocklist entry that has several days left. The bouncer therefore requests the stream with `dedup=false` and applies the origin filter itself. go-cs-bouncer has no option for the parameter, so `fullStreamTransport` (`internal/bouncer/lapi.go`) adds it to the stream requests, and only to those. An LAPI that does not know the parameter ignores it, and local detections of listed addresses stay hidden there.
+
+### Several Decisions for One Address
+
+With `dedup=false` one poll can bring several eligible decisions for the same address, and the first poll after a start often does. The cooldown would hold all but one of them back, but each would first take a slot in the job queue, and with a full queue other addresses would lose theirs. `handleStreamBatch` therefore groups the decisions that pass the filters by canonical address and submits one job per address.
+
+The report can describe only one of them. `describesBetter` (`internal/bouncer/pool.go`) selects it:
+
+1. A detection (`crowdsec`) goes before a manual decision (`cscli`). Its scenario names the attack and maps to matching categories, while a manual reason is free text and usually falls back to category 15.
+2. Among decisions of the same origin, the one that ends last is used. That is also the one the LAPI selects when it sends a single decision per address. When they end at the same time, the first in the batch is used.
+
+The job carries the others along, and all of them share the outcome: they are recorded as handled together, or not at all. The decisions the report does not describe are counted under the `cooldown` skip reason.
 
 ### Manual Decision Reasons
 
@@ -339,16 +350,16 @@ This atomic check-and-set eliminates the TOCTOU race present in the earlier sepa
 **Value:** JSON-encoded struct
 
 ```json
-{"ip": "203.0.113.42", "scenario": "crowdsecurity/ssh-bf", "type": "ban", "retry_after": 1739837130, "attempts": 1, "charged_on": "2026-02-17", "decision": "uuid:7b1c4b0e-64a1-4d39-9f2e-0c4c1d1f0a77"}
+{"ip": "203.0.113.42", "scenario": "crowdsecurity/ssh-bf", "type": "ban", "retry_after": 1739837130, "attempts": 1, "charged_on": "2026-02-17", "decisions": ["uuid:7b1c4b0e-64a1-4d39-9f2e-0c4c1d1f0a77"]}
 ```
 
-`ip` keeps the original value for the AbuseIPDB call, `retry_after` is the Unix time the entry becomes due, and `attempts` counts the delivery attempts already made. `type` is the decision type, `charged_on` the UTC day whose quota paid for the report, and `decision` the decision's key in the `handled` bucket. Versions up to v2.6.0 did not write these three fields; an entry without them is still delivered. Enqueuing an IP that is already queued replaces its entry.
+`ip` keeps the original value for the AbuseIPDB call, `retry_after` is the Unix time the entry becomes due, and `attempts` counts the delivery attempts already made. `type` is the decision type, `charged_on` the UTC day whose quota paid for the report, and `decisions` the keys, in the `handled` bucket, of the decisions the report covers. Versions up to v2.6.0 did not write these three fields; an entry without them is still delivered. Enqueuing an IP that is already queued replaces its entry.
 
 The retry worker submits due entries to the worker pool every `RETRY_CHECK_INTERVAL` and once at startup. An entry stays in the bucket until a worker knows its outcome, so a full channel, a crash or a kill does not lose it; in return, a crash between the report and the delete can send one report twice. The pool remembers which entries it is working on, so a slow report is not submitted again at the next check.
 
 - **Before submission** the entry passes the private-range, `REPORT_DECISION_TYPES` and `IP_WHITELIST` filters again, because the configuration can have changed since it was queued and AbuseIPDB reports cannot be deleted. An entry without `type` skips the type filter: it passed the filter when it was queued.
 - **In the worker** `admitRetry` checks that the entry is still queued and due, since a newer decision for the IP may have been reported meanwhile. If the quota unit was charged on an earlier day, or on an unknown one, it takes a unit from today's quota; when none is left, the entry is moved to the next UTC midnight. The cooldown is not checked, as it was set for this very report.
-- **After the report** a delivered or refused entry is deleted, also when it was a new decision for the same IP that was reported. An entry given up after six attempts, dropped by a filter or more than 24 hours overdue is removed together with its `handled` record. If that decision is still active at the next start, it is treated as a new one.
+- **After the report** a delivered or refused entry is deleted, also when it was a new decision for the same IP that was reported. An entry given up after six attempts, dropped by a filter or more than 24 hours overdue is removed together with its `handled` records. A decision among them that is still active at the next start is treated as a new one.
 
 ### Handled Decisions (`handled` bucket)
 
@@ -361,7 +372,7 @@ On the first poll after a start the LAPI sends every active decision, not only t
 - the report was written to the retry queue, which delivers it from there
 - the decision was held back by the cooldown, because its IP has just been reported
 
-`handleStreamBatch` skips recorded decisions with the `already_handled` skip reason. A decision dropped for the daily quota or a full worker queue is not recorded, so a restart gives it another chance. A new decision for the same IP has a new identity and is reported once the cooldown has expired. The ID alone would not be a safe key: a recreated LAPI database counts from 1 again, so the IP is part of it.
+When one report covers several decisions, they are recorded in a single transaction. `handleStreamBatch` skips recorded decisions with the `already_handled` skip reason. A decision dropped for the daily quota or a full worker queue is not recorded, so a restart gives it another chance. A new decision for the same IP has a new identity and is reported once the cooldown has expired. The ID alone would not be a safe key: a recreated LAPI database counts from 1 again, so the IP is part of it.
 
 An entry is only needed while the LAPI can still send the decision, so the janitor deletes it once the decision has ended. At most 100,000 entries are kept (`maxHandledDecisions`); beyond that, the decisions that end first are forgotten.
 

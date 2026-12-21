@@ -108,10 +108,12 @@ func TestProcessJob_RemembersHandledDecisions(t *testing.T) {
 	}
 }
 
-// markErrStore fails MarkDecisionHandled and otherwise behaves like MemStore.
+// markErrStore fails MarkDecisionsHandled and otherwise behaves like MemStore.
 type markErrStore struct{ *storage.MemStore }
 
-func (markErrStore) MarkDecisionHandled(string, time.Time) error { return errors.New("disk full") }
+func (markErrStore) MarkDecisionsHandled(map[string]time.Time) error {
+	return errors.New("disk full")
+}
 
 func TestProcessJob_MarkFailureKeepsReport(t *testing.T) {
 	store := markErrStore{storage.NewMemStore(100, time.Minute)}

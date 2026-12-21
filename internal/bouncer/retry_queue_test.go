@@ -213,13 +213,13 @@ func TestProcessJob_RetryIsChargedOncePerDay(t *testing.T) {
 	p := newOutcomePool(store, &errSink{err: errors.New("503")})
 
 	p.processJob(context.Background(), dueRetryJob(t, store, storage.RetryRecord{
-		IP: "203.0.113.42", Type: "ban", Attempts: 1, ChargedOn: yesterday(), DecisionKey: "uuid:7b1c",
+		IP: "203.0.113.42", Type: "ban", Attempts: 1, ChargedOn: yesterday(), DecisionKeys: []string{"uuid:7b1c"},
 	}))
 	recs := dueRetries(t, store)
 	require.Len(t, recs, 1)
 	assert.Equal(t, storage.RetryRecord{
 		BucketKey: "203.0.113.42", IP: "203.0.113.42", Type: "ban", Attempts: 2,
-		ChargedOn: storage.QuotaDate(time.Now()), DecisionKey: "uuid:7b1c",
+		ChargedOn: storage.QuotaDate(time.Now()), DecisionKeys: []string{"uuid:7b1c"},
 	}, recs[0])
 
 	p.processJob(context.Background(), dueRetryJob(t, store, recs[0]))
@@ -331,9 +331,9 @@ func TestRun_OverdueRetryIsDroppedAtStartup(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			cfg := expiredCooldownConfig(t, newRestartLAPI(t, func() string { return tt.active }))
 			seedStore(t, cfg, func(s *storage.BoltStore) {
-				rec := storage.RetryRecord{IP: "203.0.113.42", Attempts: 1, DecisionKey: key}
+				rec := storage.RetryRecord{IP: "203.0.113.42", Attempts: 1, DecisionKeys: []string{key}}
 				require.NoError(t, s.RetryEnqueue(rec, time.Now().Add(-40*24*time.Hour)))
-				require.NoError(t, s.MarkDecisionHandled(key, time.Now().Add(time.Hour)))
+				require.NoError(t, s.MarkDecisionsHandled(map[string]time.Time{key: time.Now().Add(time.Hour)}))
 			})
 			assert.Equal(t, tt.reports, runBouncer(t, cfg, 250*time.Millisecond))
 		})

@@ -3,6 +3,8 @@ package bouncer
 import (
 	"context"
 	"errors"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -28,28 +30,70 @@ const (
 	shutdownRetryDelay = 10 * time.Second
 )
 
+// workerJob is one report to send.
 type workerJob struct {
-	d       *decision.Decision
+	d *decision.Decision // the decision the report describes
+	// others holds further new decisions for the same address, which the
+	// report covers too.
+	others  []*decision.Decision
 	isRetry bool
 	// attempts is the number of delivery attempts already made for d
 	// (0 for a fresh decision, RetryRecord.Attempts for a retry).
 	attempts int
 	// chargedOn is the storage.QuotaDate of the day whose quota paid for d.
 	chargedOn string
-	// decisionKey is the Decision.Key of d. A retry carries it over from the
-	// queue, which does not store the ID and UUID themselves.
-	decisionKey string
+	// decisionKeys holds the Decision.Key of d and others. A retry carries
+	// them over from the queue, which does not store the IDs and UUIDs
+	// themselves.
+	decisionKeys []string
+}
+
+// add makes job cover other, a decision for the same address, and picks the
+// one of the two that the report describes.
+func (job *workerJob) add(other *decision.Decision) {
+	if describesBetter(other, job.d) {
+		job.d, other = other, job.d
+	}
+	job.others = append(job.others, other)
+}
+
+// describesBetter reports whether a, rather than b, supplies the scenario and
+// categories of a report that covers both. A detection names the attack, while
+// a manual decision carries whatever the operator wrote, so a detection goes
+// first. Otherwise it is the decision that ends last, the one the LAPI itself
+// selects when it sends a single decision per address.
+func describesBetter(a, b *decision.Decision) bool {
+	if a.Origin != b.Origin {
+		return a.Origin == "crowdsec"
+	}
+	return a.EndsAt.After(b.EndsAt)
+}
+
+// decisionCount returns how many decisions the report covers.
+func (job workerJob) decisionCount() float64 { return float64(1 + len(job.others)) }
+
+// handledUntil maps the key of each decision in job to its end. Decisions
+// without an identity are left out; that includes retries, whose decisions
+// were remembered when they were queued.
+func (job workerJob) handledUntil() map[string]time.Time {
+	ends := make(map[string]time.Time, 1+len(job.others))
+	for _, d := range append([]*decision.Decision{job.d}, job.others...) {
+		if key := d.Key(); key != "" {
+			ends[key] = d.EndsAt
+		}
+	}
+	return ends
 }
 
 // retryRecord returns the retry queue entry for job.
 func (job workerJob) retryRecord() storage.RetryRecord {
 	return storage.RetryRecord{
-		IP:          job.d.Value,
-		Scenario:    job.d.Scenario,
-		Type:        job.d.Type,
-		Attempts:    job.attempts,
-		ChargedOn:   job.chargedOn,
-		DecisionKey: job.decisionKey,
+		IP:           job.d.Value,
+		Scenario:     job.d.Scenario,
+		Type:         job.d.Type,
+		Attempts:     job.attempts,
+		ChargedOn:    job.chargedOn,
+		DecisionKeys: job.decisionKeys,
 	}
 }
 
@@ -98,7 +142,7 @@ func (p *workerPool) submit(job workerJob) bool {
 	case p.jobCh <- job:
 		return true
 	default:
-		metrics.DecisionsSkipped.WithLabelValues("buffer_full").Inc()
+		metrics.DecisionsSkipped.WithLabelValues("buffer_full").Add(job.decisionCount())
 		return false
 	}
 }
@@ -144,9 +188,9 @@ func (p *workerPool) processJob(ctx context.Context, job workerJob) {
 			return
 		}
 	} else {
-		job.decisionKey = d.Key()
+		job.decisionKeys = slices.Sorted(maps.Keys(job.handledUntil()))
 		job.chargedOn = storage.QuotaDate(time.Now())
-		if !p.admit(d) {
+		if !p.admit(job) {
 			return
 		}
 	}
@@ -168,7 +212,7 @@ func (p *workerPool) processJob(ctx context.Context, job workerJob) {
 		p.endRetry(d.Value)
 	}
 	if retryDelay == 0 || p.scheduleRetry(job, retryDelay) {
-		p.markHandled(d)
+		p.markHandled(job)
 	}
 
 	if reported {
@@ -180,24 +224,27 @@ func (p *workerPool) processJob(ctx context.Context, job workerJob) {
 	}
 }
 
-// admit applies the stateful cooldown and quota gates to a fresh decision.
-// Retries go through admitRetry instead.
-func (p *workerPool) admit(d *decision.Decision) bool {
-	result, err := p.store.Admit(d.Value)
+// admit applies the stateful cooldown and quota gates to a job with fresh
+// decisions. Retries go through admitRetry instead.
+func (p *workerPool) admit(job workerJob) bool {
+	ip := job.d.Value
+	result, err := p.store.Admit(ip)
 	if err != nil {
-		log.Warn().Err(err).Str("ip", d.Value).Msg("admission error")
+		log.Warn().Err(err).Str("ip", ip).Msg("admission error")
 		return false
 	}
 	switch result {
 	case storage.AdmitGranted:
+		// The report for job.d starts the cooldown that holds the others back.
+		metrics.DecisionsSkipped.WithLabelValues("cooldown").Add(float64(len(job.others)))
 		return true
 	case storage.AdmitCooldown:
-		metrics.DecisionsSkipped.WithLabelValues("cooldown").Inc()
-		log.Debug().Str("ip", d.Value).Msg("decision filtered (cooldown)")
-		p.markHandled(d)
+		metrics.DecisionsSkipped.WithLabelValues("cooldown").Add(job.decisionCount())
+		log.Debug().Str("ip", ip).Msg("decision filtered (cooldown)")
+		p.markHandled(job)
 	case storage.AdmitQuotaExhausted:
-		metrics.DecisionsSkipped.WithLabelValues("quota").Inc()
-		log.Debug().Str("ip", d.Value).Msg("decision filtered (quota)")
+		metrics.DecisionsSkipped.WithLabelValues("quota").Add(job.decisionCount())
+		log.Debug().Str("ip", ip).Msg("decision filtered (quota)")
 	}
 	return false
 }
@@ -254,16 +301,15 @@ func (p *workerPool) endRetry(ip string) {
 	}
 }
 
-// markHandled remembers d until it ends, so that a restart does not report it
-// again. Decisions without an identity are not remembered; that includes
-// retries, whose decision was remembered when it was queued.
-func (p *workerPool) markHandled(d *decision.Decision) {
-	key := d.Key()
-	if key == "" {
+// markHandled remembers every decision of job until it ends, so that a restart
+// does not report it again.
+func (p *workerPool) markHandled(job workerJob) {
+	ends := job.handledUntil()
+	if len(ends) == 0 {
 		return
 	}
-	if err := p.store.MarkDecisionHandled(key, d.EndsAt); err != nil {
-		log.Warn().Err(err).Str("ip", d.Value).Msg("could not remember the decision; a restart may report it again")
+	if err := p.store.MarkDecisionsHandled(ends); err != nil {
+		log.Warn().Err(err).Str("ip", job.d.Value).Msg("could not remember the decision; a restart may report it again")
 	}
 }
 

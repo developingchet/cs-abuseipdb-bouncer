@@ -21,8 +21,8 @@ func TestHandledDecisions(t *testing.T) {
 			s := open(t)
 			assert.False(t, s.DecisionHandled("uuid:a"))
 
-			require.NoError(t, s.MarkDecisionHandled("uuid:a", time.Now().Add(time.Hour)))
-			require.NoError(t, s.MarkDecisionHandled("uuid:ended", time.Now().Add(-time.Second)))
+			require.NoError(t, s.MarkDecisionsHandled(map[string]time.Time{"uuid:a": time.Now().Add(time.Hour)}))
+			require.NoError(t, s.MarkDecisionsHandled(map[string]time.Time{"uuid:ended": time.Now().Add(-time.Second)}))
 			assert.True(t, s.DecisionHandled("uuid:a"))
 			assert.False(t, s.DecisionHandled("uuid:b"))
 
@@ -37,9 +37,9 @@ func TestHandledDecisions(t *testing.T) {
 			t.Cleanup(func() { maxHandledDecisions = orig })
 
 			s := open(t)
-			require.NoError(t, s.MarkDecisionHandled("uuid:3h", time.Now().Add(3*time.Hour)))
-			require.NoError(t, s.MarkDecisionHandled("uuid:1h", time.Now().Add(time.Hour)))
-			require.NoError(t, s.MarkDecisionHandled("uuid:2h", time.Now().Add(2*time.Hour)))
+			require.NoError(t, s.MarkDecisionsHandled(map[string]time.Time{"uuid:3h": time.Now().Add(3 * time.Hour)}))
+			require.NoError(t, s.MarkDecisionsHandled(map[string]time.Time{"uuid:1h": time.Now().Add(time.Hour)}))
+			require.NoError(t, s.MarkDecisionsHandled(map[string]time.Time{"uuid:2h": time.Now().Add(2 * time.Hour)}))
 
 			require.NoError(t, s.DecisionPrune())
 			assert.False(t, s.DecisionHandled("uuid:1h"), "the first to end is forgotten")
@@ -49,11 +49,24 @@ func TestHandledDecisions(t *testing.T) {
 	}
 }
 
+// bbolt refuses an empty key, which stands in for any failed write.
+func TestBoltStore_MarkDecisionsHandled_AllOrNone(t *testing.T) {
+	s := newTestStore(t, 10, time.Minute)
+	end := time.Now().Add(time.Hour)
+
+	require.Error(t, s.MarkDecisionsHandled(map[string]time.Time{"uuid:a": end, "": end}))
+	assert.False(t, s.DecisionHandled("uuid:a"))
+
+	require.NoError(t, s.MarkDecisionsHandled(map[string]time.Time{"uuid:a": end, "uuid:b": end}))
+	assert.True(t, s.DecisionHandled("uuid:a"))
+	assert.True(t, s.DecisionHandled("uuid:b"))
+}
+
 func TestBoltStore_HandledDecisionsPersistAcrossReopen(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.db")
 	s, err := Open(path, 10, time.Minute)
 	require.NoError(t, err)
-	require.NoError(t, s.MarkDecisionHandled("uuid:a", time.Now().Add(time.Hour)))
+	require.NoError(t, s.MarkDecisionsHandled(map[string]time.Time{"uuid:a": time.Now().Add(time.Hour)}))
 	require.NoError(t, s.Close())
 
 	s, err = Open(path, 10, time.Minute)
@@ -75,7 +88,7 @@ func TestBoltStore_DecisionPrune_CorruptValue(t *testing.T) {
 func TestBoltStore_DecisionPrune_DeleteError(t *testing.T) {
 	installBoltSeams(t)
 	s := newTestStore(t, 10, time.Minute)
-	require.NoError(t, s.MarkDecisionHandled("uuid:ended", time.Now().Add(-time.Second)))
+	require.NoError(t, s.MarkDecisionsHandled(map[string]time.Time{"uuid:ended": time.Now().Add(-time.Second)}))
 
 	deleteBucketKeyFn = func(*bolt.Bucket, []byte) error { return errors.New("delete failed") }
 	assert.ErrorContains(t, s.DecisionPrune(), "delete failed")
@@ -107,7 +120,7 @@ func TestOpen_DatabaseWithoutHandledBucket(t *testing.T) {
 	defer s.Close()
 	assert.Equal(t, 7, s.QuotaCount())
 	assert.False(t, s.DecisionHandled("uuid:a"))
-	require.NoError(t, s.MarkDecisionHandled("uuid:a", time.Now().Add(time.Hour)))
+	require.NoError(t, s.MarkDecisionsHandled(map[string]time.Time{"uuid:a": time.Now().Add(time.Hour)}))
 
 	due, err := s.RetryDequeue(time.Now(), 10)
 	require.NoError(t, err)

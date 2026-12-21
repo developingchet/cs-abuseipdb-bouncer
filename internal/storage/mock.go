@@ -177,10 +177,12 @@ func (m *MemStore) DecisionHandled(key string) bool {
 	return ok
 }
 
-func (m *MemStore) MarkDecisionHandled(key string, endsAt time.Time) error {
+func (m *MemStore) MarkDecisionsHandled(endsAt map[string]time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.handled[key] = endsAt.Unix()
+	for key, end := range endsAt {
+		m.handled[key] = end.Unix()
+	}
 	return nil
 }
 
@@ -248,10 +250,12 @@ func (m *MemStore) RetryDrop(ip string) error {
 	return nil
 }
 
-// dropRetry removes the entry under key and the record that its decision was
-// handled. The caller holds mu.
+// dropRetry removes the entry under key and the records that its decisions
+// were handled. The caller holds mu.
 func (m *MemStore) dropRetry(key string) {
-	delete(m.handled, m.retries[key].DecisionKey)
+	for _, decisionKey := range m.retries[key].DecisionKeys {
+		delete(m.handled, decisionKey)
+	}
 	delete(m.retries, key)
 }
 
