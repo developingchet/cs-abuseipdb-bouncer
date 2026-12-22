@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://github.com/user-attachments/assets/382bd99f-9408-4baa-ba02-7646876a44be"  width="590" alt="CrowdSec AbuseIPDB Bouncer Logo" style="max-width: 100%; height: auto;">
+  <img src=".github/logo.webp" width="240" alt="A llama sending a report to AbuseIPDB">
 </p>
 
 # CrowdSec AbuseIPDB Bouncer
@@ -9,6 +9,9 @@
 [![Go Version](https://img.shields.io/github/go-mod/go-version/developingchet/cs-abuseipdb-bouncer)](https://github.com/developingchet/cs-abuseipdb-bouncer)
 [![Docker Pulls](https://img.shields.io/docker/pulls/developingchet/cs-abuseipdb-bouncer)](https://hub.docker.com/r/developingchet/cs-abuseipdb-bouncer)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
+> [!NOTE]
+> [cs-unifi-bouncer-pro](https://github.com/developingchet/cs-unifi-bouncer-pro) v2.7.0 and later report to AbuseIPDB themselves. If you run both, turn its reporting on and remove this bouncer; [the guide](https://github.com/developingchet/cs-unifi-bouncer-pro/blob/main/docs/UPGRADING.md#moving-from-cs-abuseipdb-bouncer) maps the settings. This project gets security fixes only and will be archived in March 2027. Without a UniFi controller, the published images keep working, but they will not be updated after that.
 
 A production-ready, security-hardened CrowdSec bouncer that automatically reports malicious IP addresses to AbuseIPDB in real-time.
 
@@ -409,6 +412,10 @@ Dashboards that assumed per-poll latencies (e.g. alerting on `cs_abuseipdb_last_
 **Slow AbuseIPDB requests count as `timeout`.** A request that exceeds 15 seconds is counted under `type="timeout"` in `cs_abuseipdb_api_errors_total` instead of `network`, and requests cut off by a shutdown are not counted.
 
 **Downgrading.** Earlier versions open the same `state.db` and ignore the new bucket and fields.
+
+### Upgrading to v2.7.1
+
+**Redirects are refused.** Requests to the LAPI and to AbuseIPDB no longer follow redirects. If a proxy redirects `CROWDSEC_LAPI_URL`, for example from `http://` to `https://`, set the final URL.
 
 ## Migration from v1.x
 

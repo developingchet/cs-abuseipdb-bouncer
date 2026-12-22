@@ -111,6 +111,9 @@ func NewClient(cfg ClientConfig) *Client {
 		checkURL:  checkURL,
 		httpClient: &http.Client{
 			Transport: transport,
+			// A followed redirect would carry the Key header to the host it
+			// names. The API never redirects, so one is an error.
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 		maxRetries:     maxRetries,
 		initialBackoff: initialBackoff,
