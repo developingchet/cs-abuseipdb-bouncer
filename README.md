@@ -10,6 +10,9 @@
 [![Docker Pulls](https://img.shields.io/docker/pulls/developingchet/cs-abuseipdb-bouncer)](https://hub.docker.com/r/developingchet/cs-abuseipdb-bouncer)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
+> [!NOTE]
+> [cs-unifi-bouncer-pro](https://github.com/developingchet/cs-unifi-bouncer-pro) v2.7.0 and later report to AbuseIPDB themselves. If you run both, turn its reporting on and remove this bouncer; [the guide](https://github.com/developingchet/cs-unifi-bouncer-pro/blob/main/docs/UPGRADING.md#moving-from-cs-abuseipdb-bouncer) maps the settings. This project gets security fixes only and will be archived in March 2027. Without a UniFi controller, the published images keep working, but they will not be updated after that.
+
 A production-ready, security-hardened CrowdSec bouncer that automatically reports malicious IP addresses to AbuseIPDB in real-time.
 
 ## Overview
@@ -410,7 +413,7 @@ Dashboards that assumed per-poll latencies (e.g. alerting on `cs_abuseipdb_last_
 
 **Downgrading.** Earlier versions open the same `state.db` and ignore the new bucket and fields.
 
-### Upgrading to the next release
+### Upgrading to v2.7.1
 
 **Redirects are refused.** Requests to the LAPI and to AbuseIPDB no longer follow redirects. If a proxy redirects `CROWDSEC_LAPI_URL`, for example from `http://` to `https://`, set the final URL.
 

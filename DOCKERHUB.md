@@ -1,5 +1,7 @@
 # cs-abuseipdb-bouncer
 
+> [cs-unifi-bouncer-pro](https://github.com/developingchet/cs-unifi-bouncer-pro) v2.7.0 and later report to AbuseIPDB themselves. If you run both, turn its reporting on and remove this bouncer; [the guide](https://github.com/developingchet/cs-unifi-bouncer-pro/blob/main/docs/UPGRADING.md#moving-from-cs-abuseipdb-bouncer) maps the settings. This project gets security fixes only and will be archived in March 2027. Without a UniFi controller, the published images keep working, but they will not be updated after that.
+
 A production-ready, security-hardened CrowdSec bouncer that reports malicious IPs to AbuseIPDB in real-time. Single static Go binary, distroless container, Prometheus metrics.
 
 ---
