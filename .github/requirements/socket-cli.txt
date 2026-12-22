@@ -370,13 +370,13 @@ smmap==5.0.3 \
     --hash=sha256:4d9debb8b99007ae47165abc08670bd74cb74b5227dda7f643eccc4e9eb5642c \
     --hash=sha256:c106e05d5a61449cf6ba9a1e650227ecfb141590d2a98412103ff35d89fc7b2f
     # via gitdb
-socketdev==3.6.4 \
-    --hash=sha256:01facf828a77916d31012e5a3a77c0fa8655036c61b009966073e42edda279eb \
-    --hash=sha256:882c2e525158da361f9399b6958758b071bdea126c9a03bc2bc7413d3b7348da
+socketdev==3.7.0 \
+    --hash=sha256:0ef408124108dbbb0b40632ef8b02b534401e652c2415e70573696160201d1b8 \
+    --hash=sha256:e57d40c0f4efd670b621c30f0368b6bc4ded5d067d4a8427bcef0b03e8c77f14
     # via socketsecurity
-socketsecurity==2.16.6 \
-    --hash=sha256:53689439f1aa324d7a0aecc36cd6b77d6a7fc6d8b21c83139fbef53447e26262 \
-    --hash=sha256:b927e0162303713310a7160f936dad4733dbfe29ae98a3fceb89bd07bb27e9b7
+socketsecurity==2.16.8 \
+    --hash=sha256:4b2f2a29cdfe366ff1f90401a2f83d017c3d2bb9cb9844d9964196257e49dc04 \
+    --hash=sha256:ae8db4bc48c618c71f0f7e4cafceda03dbbe18fb17fccaebb8dcc4049ae5f57e
     # via -r socket-cli.in
 soupsieve==4.1 \
     --hash=sha256:ca9abf7126667010d8f6e9b39bfc1bc3b23c8aed9bcb0f54a754dde969bb8aab \
