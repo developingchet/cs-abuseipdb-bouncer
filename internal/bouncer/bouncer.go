@@ -204,6 +204,9 @@ func (b *Bouncer) Run(ctx context.Context) error {
 	if b.stream.APIClient != nil && b.stream.APIClient.GetClient() != nil {
 		client := b.stream.APIClient.GetClient()
 		client.Transport = fullStreamTransport{base: client.Transport}
+		// The library's transport adds the LAPI key to every request, one that
+		// follows a redirect to another host included.
+		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 		if b.cfg.LAPITimeout > 0 {
 			client.Timeout = b.cfg.LAPITimeout
 		}

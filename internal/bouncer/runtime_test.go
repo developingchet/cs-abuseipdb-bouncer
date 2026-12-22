@@ -283,6 +283,32 @@ func TestRun_HappyPathReportsDecision(t *testing.T) {
 	assert.Equal(t, 1, rs.Count())
 }
 
+func TestRun_DoesNotFollowLAPIRedirects(t *testing.T) {
+	var redirected, reached atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		reached.Add(1)
+		fmt.Fprint(w, `{"deleted":null,"new":null}`)
+	}))
+	defer other.Close()
+	lapi := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		redirected.Add(1)
+		http.Redirect(w, r, other.URL+r.URL.Path, http.StatusTemporaryRedirect)
+	}))
+	defer lapi.Close()
+
+	b, err := New(baseRunConfig(t, lapi.URL), []sink.Sink{&recordingSink{}})
+	require.NoError(t, err)
+	defer b.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	errCh := make(chan error, 1)
+	go func() { errCh <- b.Run(ctx) }()
+	require.Eventually(t, func() bool { return redirected.Load() > 0 }, waitLimit, 20*time.Millisecond)
+	time.Sleep(200 * time.Millisecond)
+	cancel()
+	<-errCh
+	assert.Zero(t, reached.Load(), "a request with the LAPI key reached the redirect target")
+}
+
 func TestRun_DeleteOnlyDoesNotReport(t *testing.T) {
 	var streamCalls atomic.Int32
 	lapi := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

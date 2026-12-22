@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -92,6 +93,28 @@ func TestReport_Success(t *testing.T) {
 	assert.Equal(t, "203.0.113.42", received.Get("ip"))
 	assert.Equal(t, "22,18", received.Get("categories"))
 	assert.Equal(t, "CrowdSec detection | scenario: ssh-bf", received.Get("comment"))
+}
+
+func TestClient_DoesNotFollowRedirects(t *testing.T) {
+	var reached atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		reached.Add(1)
+		fmt.Fprint(w, `{"data":{"isWhitelisted":false}}`)
+	}))
+	defer other.Close()
+	for _, status := range []int{http.StatusFound, http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, other.URL, status)
+			}))
+			defer srv.Close()
+			c := buildFastClient(srv.URL, srv.URL)
+			require.Error(t, c.Report(context.Background(), &sink.Report{IP: "203.0.113.42", Scenario: "crowdsecurity/ssh-bf"}))
+			_, err := c.checkWhitelisted(context.Background(), "203.0.113.42")
+			require.Error(t, err)
+			assert.Zero(t, reached.Load(), "a request with the API key reached the redirect target")
+		})
+	}
 }
 
 func TestReport_Validation422_IsPermanent(t *testing.T) {
