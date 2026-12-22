@@ -410,6 +410,10 @@ Dashboards that assumed per-poll latencies (e.g. alerting on `cs_abuseipdb_last_
 
 **Downgrading.** Earlier versions open the same `state.db` and ignore the new bucket and fields.
 
+### Upgrading to the next release
+
+**Redirects are refused.** Requests to the LAPI and to AbuseIPDB no longer follow redirects. If a proxy redirects `CROWDSEC_LAPI_URL`, for example from `http://` to `https://`, set the final URL.
+
 ## Migration from v1.x
 
 | Aspect | v1.x | v2.0 |
