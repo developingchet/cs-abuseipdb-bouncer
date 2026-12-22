@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://github.com/user-attachments/assets/382bd99f-9408-4baa-ba02-7646876a44be"  width="590" alt="CrowdSec AbuseIPDB Bouncer Logo" style="max-width: 100%; height: auto;">
+  <img src=".github/logo.webp" width="240" alt="A llama sending a report to AbuseIPDB">
 </p>
 
 # CrowdSec AbuseIPDB Bouncer
