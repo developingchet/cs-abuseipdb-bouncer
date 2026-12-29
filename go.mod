@@ -5,7 +5,7 @@ go 1.27.5
 require (
 	github.com/crowdsecurity/crowdsec v1.8.3
 	github.com/crowdsecurity/go-cs-bouncer v0.0.21
-	github.com/go-openapi/strfmt v0.28.1
+	github.com/go-openapi/strfmt v0.28.2
 	github.com/knadh/koanf/parsers/yaml v1.1.1
 	github.com/knadh/koanf/providers/confmap v1.0.1
 	github.com/knadh/koanf/providers/env v1.1.0
